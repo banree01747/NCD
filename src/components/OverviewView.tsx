@@ -1,0 +1,553 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { ArrowDownRight, ArrowUpRight, Minus, Search } from 'lucide-react';
+import {
+  DON_PHUT_UNITS,
+  evaluateKpiStatus,
+  formatThaiDate,
+  formatThaiNumber,
+  getStatusLabel,
+  KPI_GROUP_META,
+  type KpiGroup,
+  type KpiStatus,
+  type KpiTargetRecord,
+  type NcdSnapshotRecord,
+} from '../lib/ncd-domain';
+
+interface Props {
+  kpis: KpiTargetRecord[];
+  latestSnapshot: NcdSnapshotRecord | null;
+  prevSnapshot: NcdSnapshotRecord | null;
+  onNavigateTab: (tab: 'trends' | 'analysis' | 'sync' | 'targets' | 'report') => void;
+  onSeedBaseline: () => Promise<void>;
+  seeding: boolean;
+}
+
+const STATUS_TEXT_COLOR: Record<KpiStatus, string> = {
+  pass: 'text-[#15803D]',
+  warn: 'text-[#B45309]',
+  below: 'text-[#B91C1C]',
+};
+
+const BAR_FILL_COLOR: Record<KpiStatus, string> = {
+  pass: '#0F766E',
+  warn: '#D97706',
+  below: '#DC2626',
+};
+
+export const OverviewView: React.FC<Props> = ({
+  kpis,
+  latestSnapshot,
+  prevSnapshot,
+  onNavigateTab,
+  onSeedBaseline,
+  seeding,
+}) => {
+  const [groupFilter, setGroupFilter] = useState<'all' | KpiGroup>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | KpiStatus>('all');
+  const [tambonFilter, setTambonFilter] = useState<string>('all');
+  const [selectedKpiCode, setSelectedKpiCode] = useState<string>('dm_screen');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  const activeKpi = useMemo(
+    () => kpis.find((k) => k.code === selectedKpiCode) || kpis[0] || null,
+    [kpis, selectedKpiCode]
+  );
+
+  const tambons = useMemo(
+    () => Array.from(new Set(DON_PHUT_UNITS.map((u) => u.tambon))),
+    []
+  );
+
+  const summaryCounts = useMemo(() => {
+    if (!latestSnapshot) return { pass: 0, warn: 0, below: 0, total: kpis.length };
+    let pass = 0;
+    let warn = 0;
+    let below = 0;
+    for (const kpi of kpis) {
+      const m = latestSnapshot.districtMetrics[kpi.code];
+      if (!m) continue;
+      const status = evaluateKpiStatus(m.rate, kpi.targetPass, kpi.targetWarn, kpi.direction);
+      if (status === 'pass') pass += 1;
+      else if (status === 'warn') warn += 1;
+      else below += 1;
+    }
+    return { pass, warn, below, total: kpis.length };
+  }, [kpis, latestSnapshot]);
+
+  const groupCards = useMemo(() => {
+    const groups: KpiGroup[] = ['screening', 'control', 'cvd_ckd', 'incidence_mortality'];
+    return groups.map((g) => {
+      const items = kpis.filter((k) => k.group === g);
+      const first = items[0];
+      const metric = first && latestSnapshot ? latestSnapshot.districtMetrics[first.code] : null;
+      const prevMetric = first && prevSnapshot ? prevSnapshot.districtMetrics[first.code] : null;
+      const delta =
+        metric && prevMetric ? Number((metric.rate - prevMetric.rate).toFixed(2)) : null;
+      const passCount = latestSnapshot
+        ? items.filter((k) => {
+            const m = latestSnapshot.districtMetrics[k.code];
+            return m && evaluateKpiStatus(m.rate, k.targetPass, k.targetWarn, k.direction) === 'pass';
+          }).length
+        : 0;
+      const status =
+        first && metric
+          ? evaluateKpiStatus(metric.rate, first.targetPass, first.targetWarn, first.direction)
+          : null;
+      return {
+        group: g,
+        meta: KPI_GROUP_META[g],
+        leadKpi: first,
+        rate: metric?.rate ?? null,
+        delta,
+        passCount,
+        totalCount: items.length,
+        status,
+      };
+    });
+  }, [kpis, latestSnapshot, prevSnapshot]);
+
+  const unitChartData = useMemo(() => {
+    if (!latestSnapshot || !activeKpi) return [];
+    return latestSnapshot.unitSummaries
+      .filter((u) => tambonFilter === 'all' || u.tambon === tambonFilter)
+      .map((u) => {
+        const m = u.metrics[activeKpi.code];
+        const rate = m?.rate ?? 0;
+        const status = evaluateKpiStatus(
+          rate,
+          activeKpi.targetPass,
+          activeKpi.targetWarn,
+          activeKpi.direction
+        );
+        const unitMeta = DON_PHUT_UNITS.find((d) => d.hospcode === u.hospcode);
+        return {
+          hospcode: u.hospcode,
+          name: unitMeta?.shortName || u.name,
+          fullName: u.name,
+          tambon: u.tambon,
+          rate,
+          targetPop: m?.targetPop ?? 0,
+          resultCount: m?.resultCount ?? 0,
+          status,
+        };
+      });
+  }, [latestSnapshot, activeKpi, tambonFilter]);
+
+  const filteredKpis = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return kpis.filter((kpi) => {
+      if (groupFilter !== 'all' && kpi.group !== groupFilter) return false;
+      const m = latestSnapshot?.districtMetrics[kpi.code];
+      const status = m
+        ? evaluateKpiStatus(m.rate, kpi.targetPass, kpi.targetWarn, kpi.direction)
+        : null;
+      if (statusFilter !== 'all' && status !== statusFilter) return false;
+      if (
+        q &&
+        !kpi.titleTh.toLowerCase().includes(q) &&
+        !kpi.code.toLowerCase().includes(q) &&
+        !kpi.hdcTable.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [kpis, groupFilter, statusFilter, searchQuery, latestSnapshot]);
+
+  if (!latestSnapshot) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-2xl mx-auto mt-8">
+        <h2 className="text-xl font-semibold text-slate-900 mb-2">
+          ยังไม่มีข้อมูลตัวชี้วัดในฐานข้อมูลกลาง
+        </h2>
+        <p className="text-sm text-slate-600 mb-6 leading-relaxed">
+          เริ่มต้นโดยการซิงค์ข้อมูลจาก HDC Open Data ของจังหวัดสระบุรี นำเข้าไฟล์ CSV/JSON ที่ส่งออกจากระบบ HDC หรือสร้างชุดข้อมูลฐานตัวอย่าง 4 สัปดาห์สำหรับทดสอบกราฟและการวิเคราะห์ AI
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            onClick={() => onNavigateTab('sync')}
+            className="px-5 py-2.5 bg-[#0F766E] text-white text-sm font-medium rounded-lg hover:bg-[#0D5E58] transition-colors whitespace-nowrap shrink-0"
+          >
+            เชื่อมต่อ HDC / นำเข้า CSV
+          </button>
+          <button
+            onClick={() => void onSeedBaseline()}
+            disabled={seeding}
+            className="px-5 py-2.5 bg-white border border-slate-300 text-slate-800 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {seeding ? 'กำลังบันทึกข้อมูลฐาน...' : 'สร้างข้อมูลฐานตัวอย่าง 4 สัปดาห์'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Contextual summary line (zero-pill unboxed metadata) */}
+      <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-slate-200 pb-4">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">
+            ภาพรวมสถานการณ์ NCDs คปสอ. ดอนพุด
+          </h2>
+          <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>{latestSnapshot.periodLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span>ข้อมูล ณ {formatThaiDate(latestSnapshot.snapshotDate)}</span>
+            <span aria-hidden="true">·</span>
+            <span>แหล่งที่มา: {latestSnapshot.sourceLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">ปีงบฯ {latestSnapshot.fiscalYear}</span>
+          </p>
+        </div>
+        <div className="flex items-center gap-5 text-xs tabular-nums">
+          <span className="text-[#15803D] font-medium">
+            ผ่านเกณฑ์ <span className="font-mono text-sm ml-1">{summaryCounts.pass}</span>
+          </span>
+          <span className="text-[#B45309] font-medium">
+            เฝ้าระวัง <span className="font-mono text-sm ml-1">{summaryCounts.warn}</span>
+          </span>
+          <span className="text-[#B91C1C] font-medium">
+            ต่ำกว่าเกณฑ์ <span className="font-mono text-sm ml-1">{summaryCounts.below}</span>
+          </span>
+        </div>
+      </div>
+
+      {/* 4-column KPI group strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {groupCards.map((card) => {
+          const isPositiveMove =
+            card.delta !== null && card.leadKpi
+              ? card.leadKpi.direction === 'higher_better'
+                ? card.delta > 0
+                : card.delta < 0
+              : null;
+
+          return (
+            <button
+              key={card.group}
+              type="button"
+              onClick={() => {
+                setGroupFilter(card.group);
+                if (card.leadKpi) setSelectedKpiCode(card.leadKpi.code);
+              }}
+              className={`text-left bg-white border rounded-xl p-5 transition-colors hover:border-slate-300 ${
+                groupFilter === card.group ? 'border-[#0F766E]' : 'border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-3">
+                <span className="truncate font-medium text-slate-700">{card.meta.shortLabel}</span>
+                <span className="font-mono tabular-nums shrink-0">
+                  {card.passCount}/{card.totalCount} ผ่าน
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                  {card.rate !== null ? formatThaiNumber(card.rate, 1) : '-'}
+                  <span className="text-xs font-normal text-slate-500 ml-1">
+                    {card.leadKpi?.unit || ''}
+                  </span>
+                </div>
+                {card.delta !== null && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 text-xs font-mono tabular-nums ${
+                      isPositiveMove
+                        ? 'text-[#15803D]'
+                        : card.delta === 0
+                        ? 'text-slate-500'
+                        : 'text-[#B91C1C]'
+                    }`}
+                  >
+                    {card.delta > 0 ? (
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    ) : card.delta < 0 ? (
+                      <ArrowDownRight className="w-3.5 h-3.5" />
+                    ) : (
+                      <Minus className="w-3.5 h-3.5" />
+                    )}
+                    {card.delta > 0 ? `+${card.delta.toFixed(1)}` : card.delta.toFixed(1)}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 flex items-center justify-between text-xs text-slate-500 gap-2">
+                <span className="truncate">{card.leadKpi?.shortLabel}</span>
+                {card.status && (
+                  <span className={`font-medium shrink-0 ${STATUS_TEXT_COLOR[card.status]}`}>
+                    {getStatusLabel(card.status)}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Unit comparison chart */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-5">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              เปรียบเทียบผลงานรายหน่วยบริการเทียบเกณฑ์เป้าหมาย
+            </h3>
+            {activeKpi && (
+              <p className="text-xs text-slate-500 mt-0.5">
+                {activeKpi.titleTh} · เป้าหมาย {activeKpi.direction === 'higher_better' ? '≥' : '≤'}{' '}
+                <span className="font-mono tabular-nums">{activeKpi.targetPass}</span>{' '}
+                {activeKpi.unit}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={activeKpi?.code || ''}
+              onChange={(e) => setSelectedKpiCode(e.target.value)}
+              className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="เลือกตัวชี้วัดสำหรับแสดงกราฟ"
+            >
+              {kpis.map((k) => (
+                <option key={k.code} value={k.code}>
+                  {k.shortLabel} — {k.titleTh.slice(0, 42)}
+                </option>
+              ))}
+            </select>
+            <select
+              value={tambonFilter}
+              onChange={(e) => setTambonFilter(e.target.value)}
+              className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="กรองตามตำบล"
+            >
+              <option value="all">ทุกตำบล ({DON_PHUT_UNITS.length} หน่วย)</option>
+              {tambons.map((t) => (
+                <option key={t} value={t}>
+                  ตำบล{t}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="h-72 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={unitChartData}
+              margin={{ top: 16, right: 20, left: 4, bottom: 10 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+              <XAxis
+                dataKey="name"
+                tick={{ fill: '#334155', fontSize: 12 }}
+                axisLine={{ stroke: '#CBD5E1' }}
+                tickLine={false}
+              />
+              <YAxis
+                tick={{ fill: '#64748B', fontSize: 12, fontFamily: 'IBM Plex Mono' }}
+                axisLine={false}
+                tickLine={false}
+              />
+              <Tooltip
+                cursor={{ fill: '#F1F5F9' }}
+                contentStyle={{
+                  borderRadius: '8px',
+                  border: '1px solid #E2E8F0',
+                  fontSize: '12px',
+                  fontFamily: 'IBM Plex Sans Thai',
+                }}
+                formatter={(value: unknown) => [
+                  `${Number(value).toFixed(2)} ${activeKpi?.unit || ''}`,
+                  activeKpi?.shortLabel || 'ผลงาน',
+                ]}
+              />
+              {activeKpi && (
+                <ReferenceLine
+                  y={activeKpi.targetPass}
+                  stroke="#0F172A"
+                  strokeDasharray="4 4"
+                  label={{
+                    value: `เป้า ${activeKpi.targetPass}`,
+                    position: 'insideTopRight',
+                    fill: '#0F172A',
+                    fontSize: 11,
+                  }}
+                />
+              )}
+              <Bar dataKey="rate" radius={[4, 4, 0, 0]} maxBarSize={52}>
+                {unitChartData.map((entry) => (
+                  <Cell key={entry.hospcode} fill={BAR_FILL_COLOR[entry.status]} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-5 text-xs text-slate-500">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#0F766E]" /> ผ่านเกณฑ์
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#D97706]" /> เฝ้าระวัง
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#DC2626]" /> ต่ำกว่าเกณฑ์
+          </span>
+        </div>
+      </div>
+
+      {/* High-density KPI ledger table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {(['all', 'screening', 'control', 'cvd_ckd', 'incidence_mortality'] as const).map(
+              (g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setGroupFilter(g)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    groupFilter === g
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {g === 'all' ? 'ทั้งหมด' : KPI_GROUP_META[g].shortLabel}
+                </button>
+              )
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | KpiStatus)}
+              className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="กรองตามสถานะ"
+            >
+              <option value="all">ทุกสถานะ</option>
+              <option value="pass">ผ่านเกณฑ์</option>
+              <option value="warn">เฝ้าระวัง</option>
+              <option value="below">ต่ำกว่าเกณฑ์</option>
+            </select>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ค้นหาตัวชี้วัด หรือตาราง HDC"
+                className="text-xs border border-slate-300 rounded-lg pl-8 pr-3 py-2 w-56 focus:outline-none focus:border-[#0F766E]"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+                <th className="py-3 px-5">ตัวชี้วัด NCDs</th>
+                <th className="py-3 px-3">ตาราง HDC</th>
+                <th className="py-3 px-3 text-right">กลุ่มเป้าหมาย</th>
+                <th className="py-3 px-3 text-right">ผลงาน</th>
+                <th className="py-3 px-3 text-right">ร้อยละ/ค่า</th>
+                <th className="py-3 px-3 text-right">เกณฑ์เป้า</th>
+                <th className="py-3 px-3 text-right">WoW</th>
+                <th className="py-3 px-5 text-right">สถานะ</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-sm">
+              {filteredKpis.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-10 text-center text-sm text-slate-500">
+                    ไม่พบตัวชี้วัดตามเงื่อนไขที่กรอง
+                  </td>
+                </tr>
+              ) : (
+                filteredKpis.map((kpi) => {
+                  const m = latestSnapshot.districtMetrics[kpi.code];
+                  const prevM = prevSnapshot?.districtMetrics[kpi.code];
+                  const delta = m && prevM ? Number((m.rate - prevM.rate).toFixed(2)) : null;
+                  const status = m
+                    ? evaluateKpiStatus(m.rate, kpi.targetPass, kpi.targetWarn, kpi.direction)
+                    : null;
+                  const isGoodDelta =
+                    delta !== null
+                      ? kpi.direction === 'higher_better'
+                        ? delta > 0
+                        : delta < 0
+                      : null;
+
+                  return (
+                    <tr
+                      key={kpi.id}
+                      onClick={() => setSelectedKpiCode(kpi.code)}
+                      className={`h-11 cursor-pointer transition-colors hover:bg-slate-50 ${
+                        selectedKpiCode === kpi.code ? 'bg-[#F0FDFA]/60' : ''
+                      }`}
+                    >
+                      <td className="py-2.5 px-5">
+                        <div className="font-medium text-slate-900">{kpi.titleTh}</div>
+                        <div className="text-xs text-slate-500">
+                          {KPI_GROUP_META[kpi.group].shortLabel}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                        {kpi.hdcTable}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-700 tabular-nums">
+                        {m && m.targetPop > 0 ? formatThaiNumber(m.targetPop) : '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-700 tabular-nums">
+                        {m && m.targetPop > 0 ? formatThaiNumber(m.resultCount) : '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                        {m ? `${formatThaiNumber(m.rate, 2)} ${kpi.unit}` : '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {kpi.direction === 'higher_better' ? '≥' : '≤'} {kpi.targetPass} {kpi.unit}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                        {delta === null ? (
+                          <span className="text-slate-400">-</span>
+                        ) : (
+                          <span
+                            className={
+                              isGoodDelta
+                                ? 'text-[#15803D]'
+                                : delta === 0
+                                ? 'text-slate-500'
+                                : 'text-[#B91C1C]'
+                            }
+                          >
+                            {delta > 0 ? `+${delta.toFixed(2)}` : delta.toFixed(2)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-5 text-right whitespace-nowrap">
+                        {status ? (
+                          <span className={`text-xs font-medium ${STATUS_TEXT_COLOR[status]}`}>
+                            {getStatusLabel(status)}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">ไม่มีข้อมูล</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "NCDs คปสอ. ดอนพุด — HDC Dashboard",
+  "description": "ระบบติดตามตัวชี้วัดโรคไม่ติดต่อเรื้อรัง (NCDs) คปสอ. ดอนพุด จ.สระบุรี เชื่อมต่อ HDC Open Data ซิงค์อัตโนมัติรายวัน แจ้งเตือน Telegram Bot วิเคราะห์แนวโน้มประจำสัปดาห์ด้วย AI และส่งออกรายงาน PDF ภาษาไทย",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

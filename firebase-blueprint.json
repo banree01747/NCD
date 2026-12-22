@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated staff profile isolated per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "organization": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "officer"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "KpiTarget": {
+      "title": "KpiTarget",
+      "description": "Customizable NCD KPI definition and target thresholds for Don Phut District.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleTh": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "shortLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "group": { "type": "string", "enum": ["screening", "control", "cvd_ckd", "incidence_mortality"] },
+        "hdcTable": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "direction": { "type": "string", "enum": ["higher_better", "lower_better"] },
+        "targetPass": { "type": "number" },
+        "targetWarn": { "type": "number" },
+        "descriptionTh": { "type": "string", "maxLength": 500 },
+        "displayOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "code",
+        "titleTh",
+        "shortLabel",
+        "group",
+        "hdcTable",
+        "unit",
+        "direction",
+        "targetPass",
+        "targetWarn",
+        "displayOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NcdSnapshot": {
+      "title": "NcdSnapshot",
+      "description": "Timestamped district and health-unit NCD KPI snapshot imported from HDC or CSV/JSON.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "snapshotDate": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^[0-9\\-]+$" },
+        "fiscalYear": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "periodLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "source": { "type": "string", "enum": ["hdc_api", "csv_import", "json_import", "baseline_seed"] },
+        "sourceLabel": { "type": "string", "maxLength": 160 },
+        "districtMetrics": { "type": "object" },
+        "unitSummaries": { "type": "array" },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "snapshotDate",
+        "fiscalYear",
+        "periodLabel",
+        "source",
+        "sourceLabel",
+        "districtMetrics",
+        "unitSummaries",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WeeklyReport": {
+      "title": "WeeklyReport",
+      "description": "Weekly statistical comparison and AI-generated Thai executive trend brief.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekLabel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "snapshotId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "prevSnapshotId": { "type": "string", "maxLength": 128 },
+        "headlineTh": { "type": "string", "maxLength": 240 },
+        "summaryTh": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "strengths": { "type": "array" },
+        "urgentUnits": { "type": "array" },
+        "actionPlan": { "type": "array" },
+        "wowHighlights": { "type": "array" },
+        "generatedBy": { "type": "string", "enum": ["gemini_ai", "statistical"] },
+        "telegramSent": { "type": "boolean" },
+        "telegramSentAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "weekLabel",
+        "snapshotId",
+        "summaryTh",
+        "strengths",
+        "urgentUnits",
+        "actionPlan",
+        "wowHighlights",
+        "generatedBy",
+        "telegramSent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncLog": {
+      "title": "SyncLog",
+      "description": "Audit record of HDC Open Data sync runs and manual CSV/JSON imports.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": { "type": "string", "enum": ["hdc_api", "auto_daily", "csv_import", "json_import", "baseline_seed"] },
+        "status": { "type": "string", "enum": ["success", "partial", "failed"] },
+        "endpointUrl": { "type": "string", "maxLength": 300 },
+        "tablesChecked": { "type": "number" },
+        "recordsUpdated": { "type": "number" },
+        "message": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "source", "status", "tablesChecked", "recordsUpdated", "message", "createdAt"]
+    },
+    "AppSetting": {
+      "title": "AppSetting",
+      "description": "District HDC endpoint settings, daily auto-sync schedule, and non-secret Telegram notification settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "districtName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "provinceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "changwatCode": { "type": "string", "minLength": 2, "maxLength": 4, "pattern": "^[0-9]+$" },
+        "amphurCode": { "type": "string", "minLength": 4, "maxLength": 6, "pattern": "^[0-9]+$" },
+        "healthRegion": { "type": "string", "minLength": 1, "maxLength": 4, "pattern": "^[0-9]+$" },
+        "hdcBaseUrl": { "type": "string", "maxLength": 300 },
+        "fiscalYear": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "autoSyncEnabled": { "type": "boolean" },
+        "autoSyncHour": { "type": "number" },
+        "telegramEnabled": { "type": "boolean" },
+        "telegramChatId": { "type": "string", "maxLength": 64 },
+        "alertOnBelowTarget": { "type": "boolean" },
+        "alertWeeklyDigest": { "type": "boolean" },
+        "customEndpoints": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "districtName",
+        "provinceName",
+        "changwatCode",
+        "amphurCode",
+        "healthRegion",
+        "hdcBaseUrl",
+        "fiscalYear",
+        "autoSyncEnabled",
+        "autoSyncHour",
+        "telegramEnabled",
+        "telegramChatId",
+        "alertOnBelowTarget",
+        "alertWeeklyDigest",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents (strict owner-only access)."
+    },
+    "/kpiTargets/{kpiId}": {
+      "schema": { "$ref": "#/entities/KpiTarget" },
+      "description": "Customizable KPI thresholds for Don Phut NCDs tracking."
+    },
+    "/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/NcdSnapshot" },
+      "description": "District and health-unit NCD snapshot documents."
+    },
+    "/weeklyReports/{reportId}": {
+      "schema": { "$ref": "#/entities/WeeklyReport" },
+      "description": "Weekly statistical trends and AI-generated Thai executive summaries."
+    },
+    "/syncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLog" },
+      "description": "Audit log of HDC Open Data sync attempts and file imports."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSetting" },
+      "description": "HDC endpoint configuration, daily sync schedule, and Telegram Chat ID (no bot token)."
+    }
+  }
+}

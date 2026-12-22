@@ -1,0 +1,471 @@
+export type KpiGroup = 'screening' | 'control' | 'cvd_ckd' | 'incidence_mortality';
+export type KpiDirection = 'higher_better' | 'lower_better';
+export type KpiStatus = 'pass' | 'warn' | 'below';
+export type SnapshotSource = 'hdc_api' | 'csv_import' | 'json_import' | 'baseline_seed';
+
+export interface HealthUnit {
+  hospcode: string;
+  name: string;
+  shortName: string;
+  tambon: string;
+  type: 'hospital' | 'pcu' | 'sub_hospital';
+}
+
+export const DON_PHUT_UNITS: HealthUnit[] = [
+  { hospcode: '10160', name: 'โรงพยาบาลดอนพุด', shortName: 'รพ.ดอนพุด', tambon: 'ดอนพุด', type: 'hospital' },
+  { hospcode: '09841', name: 'ศูนย์สุขภาพชุมชนตำบลดอนพุด', shortName: 'ศสช.ดอนพุด', tambon: 'ดอนพุด', type: 'pcu' },
+  { hospcode: '02131', name: 'รพ.สต.ไผ่หลิ่ว', shortName: 'รพ.สต.ไผ่หลิ่ว', tambon: 'ไผ่หลิ่ว', type: 'sub_hospital' },
+  { hospcode: '02132', name: 'รพ.สต.ไผ่หลิ่ว สาขาบ้านรี', shortName: 'รพ.สต.บ้านรี', tambon: 'ไผ่หลิ่ว', type: 'sub_hospital' },
+  { hospcode: '02133', name: 'รพ.สต.บ้านหลวง', shortName: 'รพ.สต.บ้านหลวง', tambon: 'บ้านหลวง', type: 'sub_hospital' },
+  { hospcode: '02134', name: 'รพ.สต.บ้านหลวง สาขาบ้านหนองมน', shortName: 'รพ.สต.บ้านหนองมน', tambon: 'บ้านหลวง', type: 'sub_hospital' },
+  { hospcode: '02135', name: 'รพ.สต.ดงตะงาว', shortName: 'รพ.สต.ดงตะงาว', tambon: 'ดงตะงาว', type: 'sub_hospital' },
+];
+
+export const KPI_GROUP_META: Record<KpiGroup, { label: string; shortLabel: string; description: string }> = {
+  screening: {
+    label: 'คัดกรอง DM/HT และติดตามกลุ่มสงสัยป่วย',
+    shortLabel: 'คัดกรอง & ติดตาม',
+    description: 'ความครอบคลุมการคัดกรองประชากรอายุ 35 ปีขึ้นไป และการติดตามยืนยันวินิจฉัยกลุ่มสงสัยป่วย',
+  },
+  control: {
+    label: 'ควบคุมระดับน้ำตาล (HbA1c) และความดันโลหิต',
+    shortLabel: 'ควบคุมโรค DM/HT',
+    description: 'สัดส่วนผู้ป่วยเบาหวานและโรคความดันโลหิตสูงที่ควบคุมผลตรวจทางคลินิกได้ตามเกณฑ์มาตรฐาน',
+  },
+  cvd_ckd: {
+    label: 'คัดกรองความเสี่ยง CVD และไตเสื่อม CKD',
+    shortLabel: 'CVD & CKD',
+    description: 'การประเมินความเสี่ยงโรคหัวใจและหลอดเลือด (Thai CV Risk) และการคัดกรองภาวะไตเสื่อมเรื้อรัง',
+  },
+  incidence_mortality: {
+    label: 'ผู้ป่วยรายใหม่และอัตราเสียชีวิต NCDs',
+    shortLabel: 'รายใหม่ & เสียชีวิต',
+    description: 'เฝ้าระวังอุบัติการณ์ผู้ป่วยเบาหวานรายใหม่และอัตราการเสียชีวิตจากโรคไม่ติดต่อเรื้อรัง',
+  },
+};
+
+export interface KpiTargetRecord {
+  id: string;
+  ownerId: string;
+  code: string;
+  titleTh: string;
+  shortLabel: string;
+  group: KpiGroup;
+  hdcTable: string;
+  unit: string;
+  direction: KpiDirection;
+  targetPass: number;
+  targetWarn: number;
+  descriptionTh?: string;
+  displayOrder: number;
+}
+
+export interface MetricValue {
+  targetPop: number;
+  resultCount: number;
+  rate: number;
+}
+
+export interface UnitSnapshotSummary {
+  hospcode: string;
+  name: string;
+  tambon: string;
+  metrics: Record<string, MetricValue>;
+}
+
+export interface NcdSnapshotRecord {
+  id: string;
+  ownerId: string;
+  snapshotDate: string; // YYYY-MM-DD
+  fiscalYear: string;
+  periodLabel: string;
+  source: SnapshotSource;
+  sourceLabel: string;
+  districtMetrics: Record<string, MetricValue>;
+  unitSummaries: UnitSnapshotSummary[];
+  note?: string;
+  createdAtMs?: number;
+}
+
+export interface WowHighlight {
+  code: string;
+  titleTh: string;
+  rate: number;
+  prevRate: number | null;
+  delta: number | null;
+  status: KpiStatus;
+}
+
+export interface WeeklyReportRecord {
+  id: string;
+  ownerId: string;
+  weekLabel: string;
+  snapshotId: string;
+  prevSnapshotId?: string;
+  headlineTh?: string;
+  summaryTh: string;
+  strengths: string[];
+  urgentUnits: string[];
+  actionPlan: string[];
+  wowHighlights: WowHighlight[];
+  generatedBy: 'gemini_ai' | 'statistical';
+  telegramSent: boolean;
+  telegramSentAt?: string;
+  createdAtMs?: number;
+}
+
+export interface SyncLogRecord {
+  id: string;
+  ownerId: string;
+  source: 'hdc_api' | 'auto_daily' | 'csv_import' | 'json_import' | 'baseline_seed';
+  status: 'success' | 'partial' | 'failed';
+  endpointUrl?: string;
+  tablesChecked: number;
+  recordsUpdated: number;
+  message: string;
+  createdAtMs?: number;
+}
+
+export interface AppSettingRecord {
+  id: string;
+  ownerId: string;
+  districtName: string;
+  provinceName: string;
+  changwatCode: string;
+  amphurCode: string;
+  healthRegion: string;
+  hdcBaseUrl: string;
+  fiscalYear: string;
+  autoSyncEnabled: boolean;
+  autoSyncHour: number;
+  telegramEnabled: boolean;
+  telegramChatId: string;
+  alertOnBelowTarget: boolean;
+  alertWeeklyDigest: boolean;
+  customEndpoints: Record<string, string>;
+}
+
+export const DEFAULT_KPI_DEFINITIONS: Array<Omit<KpiTargetRecord, 'id' | 'ownerId'>> = [
+  {
+    code: 'dm_screen',
+    titleTh: 'คัดกรองเบาหวานในประชาชนอายุ 35 ปีขึ้นไป',
+    shortLabel: 'คัดกรอง DM',
+    group: 'screening',
+    hdcTable: 's_dm_screen',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 90,
+    targetWarn: 80,
+    descriptionTh: 'ร้อยละประชากรอายุ 35 ปีขึ้นไปที่ได้รับการคัดกรองเบาหวานในปีงบประมาณ',
+    displayOrder: 1,
+  },
+  {
+    code: 'ht_screen',
+    titleTh: 'คัดกรองความดันโลหิตสูงในประชาชนอายุ 35 ปีขึ้นไป',
+    shortLabel: 'คัดกรอง HT',
+    group: 'screening',
+    hdcTable: 's_ht_screen',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 90,
+    targetWarn: 80,
+    descriptionTh: 'ร้อยละประชากรอายุ 35 ปีขึ้นไปที่ได้รับการคัดกรองความดันโลหิตสูงในปีงบประมาณ',
+    displayOrder: 2,
+  },
+  {
+    code: 'dm_suspected_fu',
+    titleTh: 'กลุ่มสงสัยป่วยเบาหวานได้รับการตรวจติดตาม',
+    shortLabel: 'ติดตามสงสัย DM',
+    group: 'screening',
+    hdcTable: 's_dm_followup',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 85,
+    targetWarn: 75,
+    descriptionTh: 'ร้อยละกลุ่มสงสัยป่วยเบาหวานที่ได้รับการยืนยันวินิจฉัยหรือติดตามซ้ำตามนัด',
+    displayOrder: 3,
+  },
+  {
+    code: 'ht_suspected_fu',
+    titleTh: 'กลุ่มสงสัยป่วยความดันโลหิตสูงได้รับการตรวจติดตาม',
+    shortLabel: 'ติดตามสงสัย HT',
+    group: 'screening',
+    hdcTable: 's_ht_followup',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 85,
+    targetWarn: 75,
+    descriptionTh: 'ร้อยละกลุ่มสงสัยป่วยความดันโลหิตสูงที่ได้รับการวัดความดันซ้ำที่บ้านหรือคลินิก',
+    displayOrder: 4,
+  },
+  {
+    code: 'dm_hba1c_ctrl',
+    titleTh: 'ผู้ป่วยเบาหวานควบคุมระดับน้ำตาล HbA1c < 7%',
+    shortLabel: 'คุม HbA1c',
+    group: 'control',
+    hdcTable: 's_dm_control',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 40,
+    targetWarn: 32,
+    descriptionTh: 'ร้อยละผู้ป่วยเบาหวานที่ขึ้นทะเบียนรักษาและควบคุมค่า HbA1c ต่ำกว่า 7%',
+    displayOrder: 5,
+  },
+  {
+    code: 'ht_bp_ctrl',
+    titleTh: 'ผู้ป่วยความดันโลหิตสูงควบคุม BP < 140/90 mmHg',
+    shortLabel: 'คุม BP',
+    group: 'control',
+    hdcTable: 's_ht_control',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 60,
+    targetWarn: 50,
+    descriptionTh: 'ร้อยละผู้ป่วยความดันโลหิตสูงที่ควบคุมความดันโลหิตได้ดี 2 ครั้งหลังสุด',
+    displayOrder: 6,
+  },
+  {
+    code: 'cvd_risk_screen',
+    titleTh: 'ผู้ป่วย DM/HT ได้รับการประเมินความเสี่ยง CVD',
+    shortLabel: 'คัดกรอง CVD',
+    group: 'cvd_ckd',
+    hdcTable: 's_cvd_risk',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 85,
+    targetWarn: 75,
+    descriptionTh: 'ร้อยละผู้ป่วยโรคเรื้อรังที่ได้รับการประเมินโอกาสเสี่ยงโรคหัวใจและหลอดเลือด',
+    displayOrder: 7,
+  },
+  {
+    code: 'ckd_screen',
+    titleTh: 'ผู้ป่วย DM/HT ได้รับการคัดกรองภาวะไตเสื่อม CKD',
+    shortLabel: 'คัดกรอง CKD',
+    group: 'cvd_ckd',
+    hdcTable: 's_ckd_screen',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 85,
+    targetWarn: 75,
+    descriptionTh: 'ร้อยละผู้ป่วย DM/HT ที่ได้รับการตรวจ eGFR และปัสสาวะเพื่อค้นหาภาวะไตเสื่อม',
+    displayOrder: 8,
+  },
+  {
+    code: 'new_dm_incidence',
+    titleTh: 'อัตราผู้ป่วยเบาหวานรายใหม่ต่อกลุ่มเสี่ยง',
+    shortLabel: 'DM รายใหม่',
+    group: 'incidence_mortality',
+    hdcTable: 's_dm_new',
+    unit: '%',
+    direction: 'lower_better',
+    targetPass: 2.5,
+    targetWarn: 3.5,
+    descriptionTh: 'อัตราการเกิดผู้ป่วยเบาหวานรายใหม่ในกลุ่มเสี่ยงปีปัจจุบัน (ต่ำกว่ายิ่งดี)',
+    displayOrder: 9,
+  },
+  {
+    code: 'ncd_mortality',
+    titleTh: 'อัตราการเสียชีวิตจากกลุ่มโรค NCDs ต่อแสนประชากร',
+    shortLabel: 'เสียชีวิต NCDs',
+    group: 'incidence_mortality',
+    hdcTable: 's_ncd_death',
+    unit: '/แสน',
+    direction: 'lower_better',
+    targetPass: 95,
+    targetWarn: 115,
+    descriptionTh: 'อัตราการเสียชีวิตก่อนวัยอันควรจากโรค NCDs สำคัญ (ต่ำกว่ายิ่งดี)',
+    displayOrder: 10,
+  },
+];
+
+export const DEFAULT_APP_SETTING: Omit<AppSettingRecord, 'id' | 'ownerId'> = {
+  districtName: 'คปสอ. ดอนพุด',
+  provinceName: 'สระบุรี',
+  changwatCode: '19',
+  amphurCode: '1907',
+  healthRegion: '4',
+  hdcBaseUrl: 'https://opendata.moph.go.th',
+  fiscalYear: '2569',
+  autoSyncEnabled: false,
+  autoSyncHour: 7,
+  telegramEnabled: false,
+  telegramChatId: '',
+  alertOnBelowTarget: true,
+  alertWeeklyDigest: true,
+  customEndpoints: {},
+};
+
+export function evaluateKpiStatus(
+  rate: number,
+  targetPass: number,
+  targetWarn: number,
+  direction: KpiDirection
+): KpiStatus {
+  if (direction === 'higher_better') {
+    if (rate >= targetPass) return 'pass';
+    if (rate >= targetWarn) return 'warn';
+    return 'below';
+  }
+  if (rate <= targetPass) return 'pass';
+  if (rate <= targetWarn) return 'warn';
+  return 'below';
+}
+
+export function getStatusLabel(status: KpiStatus): string {
+  switch (status) {
+    case 'pass':
+      return 'ผ่านเกณฑ์';
+    case 'warn':
+      return 'เฝ้าระวัง';
+    case 'below':
+      return 'ต่ำกว่าเกณฑ์';
+  }
+}
+
+export function formatThaiNumber(n: number, digits = 0): string {
+  return n.toLocaleString('th-TH', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+export function formatThaiDate(dateStr: string): string {
+  if (!dateStr) return '-';
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  const year = Number(parts[0]) + 543;
+  const monthIdx = Number(parts[1]) - 1;
+  const day = Number(parts[2]);
+  const months = [
+    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+    'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+  ];
+  return `${day} ${months[monthIdx] || ''} ${year}`;
+}
+
+export function computeDistrictMetricsFromUnits(
+  units: UnitSnapshotSummary[],
+  kpiCodes: string[]
+): Record<string, MetricValue> {
+  const result: Record<string, MetricValue> = {};
+  for (const code of kpiCodes) {
+    let targetSum = 0;
+    let resultSum = 0;
+    const rateList: number[] = [];
+    for (const u of units) {
+      const m = u.metrics[code];
+      if (!m) continue;
+      if (m.targetPop > 0) {
+        targetSum += m.targetPop;
+        resultSum += m.resultCount;
+      } else {
+        rateList.push(m.rate);
+      }
+    }
+    if (targetSum > 0) {
+      result[code] = {
+        targetPop: Math.round(targetSum),
+        resultCount: Math.round(resultSum),
+        rate: Number(((resultSum / targetSum) * 100).toFixed(2)),
+      };
+    } else if (rateList.length > 0) {
+      result[code] = {
+        targetPop: 0,
+        resultCount: 0,
+        rate: Number((rateList.reduce((a, b) => a + b, 0) / rateList.length).toFixed(2)),
+      };
+    }
+  }
+  return result;
+}
+
+// Explicit starter baseline dataset (used only when user clicks "เริ่มต้นข้อมูลตัวอย่างสำหรับทดสอบ")
+export function buildStarterBaselineSnapshots(): Array<{
+  id: string;
+  snapshotDate: string;
+  fiscalYear: string;
+  periodLabel: string;
+  note: string;
+  unitSummaries: UnitSnapshotSummary[];
+  districtMetrics: Record<string, MetricValue>;
+}> {
+  const baseWeeks = [
+    { id: 'baseline_2026_11_30', date: '2026-11-30', label: 'สัปดาห์ที่ 48 (พ.ย. 2569)', shift: -4.2 },
+    { id: 'baseline_2026_12_07', date: '2026-12-07', label: 'สัปดาห์ที่ 49 (ธ.ค. 2569)', shift: -2.6 },
+    { id: 'baseline_2026_12_14', date: '2026-12-14', label: 'สัปดาห์ที่ 50 (ธ.ค. 2569)', shift: -1.1 },
+    { id: 'baseline_2026_12_21', date: '2026-12-21', label: 'สัปดาห์ที่ 51 (ธ.ค. 2569)', shift: 0 },
+  ];
+
+  // Realistic sample baselines per Don Phut health unit (labeled clearly as baseline_seed!)
+  const unitProfiles: Array<{
+    hospcode: string;
+    name: string;
+    tambon: string;
+    pop35: number;
+    dmPat: number;
+    htPat: number;
+    dmScreen: number;
+    htScreen: number;
+    dmFu: number;
+    htFu: number;
+    hba1c: number;
+    bp: number;
+    cvd: number;
+    ckd: number;
+    newDm: number;
+    ncdDeath: number;
+  }> = [
+    { hospcode: '10160', name: 'โรงพยาบาลดอนพุด', tambon: 'ดอนพุด', pop35: 1920, dmPat: 310, htPat: 520, dmScreen: 93.4, htScreen: 94.1, dmFu: 89.2, htFu: 88.5, hba1c: 44.5, bp: 64.2, cvd: 90.1, ckd: 89.4, newDm: 2.1, ncdDeath: 88.4 },
+    { hospcode: '09841', name: 'ศูนย์สุขภาพชุมชนตำบลดอนพุด', tambon: 'ดอนพุด', pop35: 1410, dmPat: 225, htPat: 380, dmScreen: 91.2, htScreen: 92.0, dmFu: 86.0, htFu: 85.4, hba1c: 41.2, bp: 61.8, cvd: 86.5, ckd: 85.2, newDm: 2.3, ncdDeath: 91.0 },
+    { hospcode: '02131', name: 'รพ.สต.ไผ่หลิ่ว', tambon: 'ไผ่หลิ่ว', pop35: 1180, dmPat: 185, htPat: 315, dmScreen: 88.5, htScreen: 89.2, dmFu: 82.4, htFu: 81.8, hba1c: 37.8, bp: 56.4, cvd: 82.0, ckd: 80.5, newDm: 2.7, ncdDeath: 97.5 },
+    { hospcode: '02132', name: 'รพ.สต.ไผ่หลิ่ว สาขาบ้านรี', tambon: 'ไผ่หลิ่ว', pop35: 890, dmPat: 142, htPat: 245, dmScreen: 84.1, htScreen: 85.6, dmFu: 76.5, htFu: 78.2, hba1c: 34.0, bp: 52.8, cvd: 77.4, ckd: 76.1, newDm: 3.1, ncdDeath: 106.2 },
+    { hospcode: '02133', name: 'รพ.สต.บ้านหลวง', tambon: 'บ้านหลวง', pop35: 1260, dmPat: 204, htPat: 340, dmScreen: 90.4, htScreen: 91.1, dmFu: 85.2, htFu: 84.0, hba1c: 39.6, bp: 59.5, cvd: 84.8, ckd: 83.2, newDm: 2.4, ncdDeath: 93.8 },
+    { hospcode: '02134', name: 'รพ.สต.บ้านหลวง สาขาบ้านหนองมน', tambon: 'บ้านหลวง', pop35: 760, dmPat: 118, htPat: 208, dmScreen: 77.8, htScreen: 79.4, dmFu: 72.1, htFu: 74.0, hba1c: 29.8, bp: 47.6, cvd: 72.5, ckd: 71.8, newDm: 3.8, ncdDeath: 119.5 },
+    { hospcode: '02135', name: 'รพ.สต.ดงตะงาว', tambon: 'ดงตะงาว', pop35: 1080, dmPat: 168, htPat: 285, dmScreen: 86.2, htScreen: 87.9, dmFu: 80.1, htFu: 79.5, hba1c: 36.2, bp: 55.2, cvd: 80.4, ckd: 79.0, newDm: 2.9, ncdDeath: 101.4 },
+  ];
+
+  const kpiCodes = DEFAULT_KPI_DEFINITIONS.map((d) => d.code);
+
+  return baseWeeks.map((week) => {
+    const unitSummaries: UnitSnapshotSummary[] = unitProfiles.map((u) => {
+      const clamp = (v: number, min = 0, max = 100) => Number(Math.max(min, Math.min(max, v)).toFixed(2));
+      const mkPct = (target: number, baseRate: number, scale = 1) => {
+        const rate = clamp(baseRate + week.shift * scale);
+        return { targetPop: target, resultCount: Math.round((target * rate) / 100), rate };
+      };
+      const chronicTotal = u.dmPat + u.htPat;
+      const newDmRate = Number(Math.max(0.8, u.newDm - week.shift * 0.08).toFixed(2));
+      const deathRate = Number(Math.max(60, u.ncdDeath - week.shift * 1.1).toFixed(2));
+
+      return {
+        hospcode: u.hospcode,
+        name: u.name,
+        tambon: u.tambon,
+        metrics: {
+          dm_screen: mkPct(u.pop35, u.dmScreen, 0.9),
+          ht_screen: mkPct(u.pop35, u.htScreen, 0.85),
+          dm_suspected_fu: mkPct(Math.round(u.pop35 * 0.09), u.dmFu, 0.8),
+          ht_suspected_fu: mkPct(Math.round(u.pop35 * 0.11), u.htFu, 0.75),
+          dm_hba1c_ctrl: mkPct(u.dmPat, u.hba1c, 0.55),
+          ht_bp_ctrl: mkPct(u.htPat, u.bp, 0.65),
+          cvd_risk_screen: mkPct(chronicTotal, u.cvd, 0.95),
+          ckd_screen: mkPct(chronicTotal, u.ckd, 0.9),
+          new_dm_incidence: { targetPop: 0, resultCount: 0, rate: newDmRate },
+          ncd_mortality: { targetPop: 0, resultCount: 0, rate: deathRate },
+        },
+      };
+    });
+
+    const districtMetrics = computeDistrictMetricsFromUnits(unitSummaries, kpiCodes);
+
+    return {
+      id: week.id,
+      snapshotDate: week.date,
+      fiscalYear: '2569',
+      periodLabel: week.label,
+      note: 'ชุดข้อมูลฐานตัวอย่างสำหรับการทดลองระบบ สามารถแทนที่ด้วยการซิงค์ HDC Open Data จริงหรือนำเข้าไฟล์ CSV/JSON ได้ตลอดเวลา',
+      unitSummaries,
+      districtMetrics,
+    };
+  });
+}

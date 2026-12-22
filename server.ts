@@ -1,0 +1,800 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
+import { initializeApp, getApps } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { z } from 'zod';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Read public Firebase projectId for ID token verification (no IAM required)
+let firebaseProjectId = process.env.GOOGLE_CLOUD_PROJECT || '';
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: string };
+    if (raw.projectId) firebaseProjectId = raw.projectId;
+  }
+} catch (err) {
+  console.warn('Could not read firebase-applet-config.json:', err instanceof Error ? err.message : String(err));
+}
+
+if (getApps().length === 0) {
+  initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
+}
+const adminAuth = getAuth();
+
+// Shared Gemini AI client (Interactions API)
+const getGeminiClient = () => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+};
+
+// Official MOPH Don Phut District Hospcodes & Health Units
+const DON_PHUT_HOSPCODES = new Set([
+  '10160', // โรงพยาบาลดอนพุด
+  '001081200', // รหัส 9 หลัก รพ.ดอนพุด
+  '09841', // ศูนย์สุขภาพชุมชนตำบลดอนพุด (รหัสอ้างอิงท้องถิ่น)
+  '02131', // รพ.สต.ไผ่หลิ่ว
+  '02132', // รพ.สต.ไผ่หลิ่ว สาขาบ้านรี
+  '02133', // รพ.สต.บ้านหลวง
+  '02134', // รพ.สต.บ้านหลวง สาขาบ้านหนองมน
+  '02135', // รพ.สต.ดงตะงาว
+]);
+
+const DEFAULT_HDC_TABLES: Array<{ kpiCode: string; table: string; label: string }> = [
+  { kpiCode: 'dm_screen', table: 's_dm_screen', label: 'คัดกรองเบาหวานอายุ 35 ปีขึ้นไป' },
+  { kpiCode: 'ht_screen', table: 's_ht_screen', label: 'คัดกรองความดันโลหิตสูงอายุ 35 ปีขึ้นไป' },
+  { kpiCode: 'dm_suspected_fu', table: 's_dm_followup', label: 'ติดตามกลุ่มสงสัยป่วยเบาหวาน' },
+  { kpiCode: 'ht_suspected_fu', table: 's_ht_followup', label: 'ติดตามกลุ่มสงสัยป่วยความดันโลหิตสูง' },
+  { kpiCode: 'dm_hba1c_ctrl', table: 's_dm_control', label: 'ผู้ป่วยเบาหวานควบคุม HbA1c < 7%' },
+  { kpiCode: 'ht_bp_ctrl', table: 's_ht_control', label: 'ผู้ป่วยความดันควบคุม BP < 140/90' },
+  { kpiCode: 'cvd_risk_screen', table: 's_cvd_risk', label: 'คัดกรองความเสี่ยง CVD' },
+  { kpiCode: 'ckd_screen', table: 's_ckd_screen', label: 'คัดกรองภาวะไตเสื่อม CKD' },
+  { kpiCode: 'new_dm_incidence', table: 's_dm_new', label: 'ผู้ป่วยเบาหวานรายใหม่' },
+  { kpiCode: 'ncd_mortality', table: 's_ncd_death', label: 'อัตราการเสียชีวิตจาก NCDs' },
+];
+
+// SSRF Guard: Strictly allow HTTPS requests to official *.moph.go.th domains only
+function validateMophUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    // Block IP literals, localhost, private/metadata hosts
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':') || host === 'localhost') {
+      return null;
+    }
+    if (host === 'moph.go.th' || host.endsWith('.moph.go.th')) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+interface AuthedRequest extends express.Request {
+  user?: { uid: string; email?: string; emailVerified?: boolean };
+}
+
+async function requireAuth(
+  req: AuthedRequest,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งานคำสั่งนี้' });
+      return;
+    }
+    const decoded = await adminAuth.verifyIdToken(match[1]);
+    if (!decoded.email_verified) {
+      res.status(403).json({ error: 'บัญชีอีเมลนี้ยังไม่ได้รับการยืนยัน' });
+      return;
+    }
+    req.user = {
+      uid: decoded.uid,
+      email: decoded.email,
+      emailVerified: decoded.email_verified,
+    };
+    next();
+  } catch (err) {
+    console.error('Auth verification failed:', err instanceof Error ? err.message : String(err));
+    res.status(401).json({ error: 'โทเคนยืนยันตัวตนไม่ถูกต้องหรือหมดอายุ' });
+  }
+}
+
+// Parse generic MOPH Open Data report_data rows
+function extractRows(payload: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(payload)) {
+    return payload.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object');
+  }
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.data)) return extractRows(obj.data);
+    if (Array.isArray(obj.rows)) return extractRows(obj.rows);
+    if (Array.isArray(obj.records)) return extractRows(obj.records);
+    if (Array.isArray(obj.items)) return extractRows(obj.items);
+  }
+  return [];
+}
+
+function toFiniteNumber(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const cleaned = val.replaceAll(',', '').trim();
+    if (cleaned === '') return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function aggregateRowsForDistrict(
+  rows: Array<Record<string, unknown>>,
+  amphurCode: string
+): { targetPop: number; resultCount: number; rate: number; matchedRows: number } | null {
+  const filtered = rows.filter((row) => {
+    const area = String(row.areacode ?? row.area_code ?? row.ampur ?? row.amphur ?? '');
+    const hosp = String(row.hospcode ?? row.hcode ?? row.hosp_code ?? '');
+    if (area.startsWith(amphurCode)) return true;
+    if (DON_PHUT_HOSPCODES.has(hosp)) return true;
+    return false;
+  });
+
+  if (filtered.length === 0) return null;
+
+  let targetSum = 0;
+  let resultSum = 0;
+  let rateOnlyValues: number[] = [];
+
+  for (const row of filtered) {
+    const target =
+      toFiniteNumber(row.target) ??
+      toFiniteNumber(row.target_pop) ??
+      toFiniteNumber(row.denominator) ??
+      toFiniteNumber(row.b_year_target) ??
+      toFiniteNumber(row.pop_target) ??
+      toFiniteNumber(row.n_target);
+    const result =
+      toFiniteNumber(row.result) ??
+      toFiniteNumber(row.numerator) ??
+      toFiniteNumber(row.outcome) ??
+      toFiniteNumber(row.screened) ??
+      toFiniteNumber(row.controlled) ??
+      toFiniteNumber(row.n_result);
+    const directRate =
+      toFiniteNumber(row.rate) ??
+      toFiniteNumber(row.percent) ??
+      toFiniteNumber(row.pct) ??
+      toFiniteNumber(row.kpi_value);
+
+    if (target !== null && result !== null) {
+      targetSum += target;
+      resultSum += result;
+    } else if (directRate !== null) {
+      rateOnlyValues.push(directRate);
+    }
+  }
+
+  if (targetSum > 0) {
+    return {
+      targetPop: Math.round(targetSum),
+      resultCount: Math.round(resultSum),
+      rate: Number(((resultSum / targetSum) * 100).toFixed(2)),
+      matchedRows: filtered.length,
+    };
+  }
+  if (rateOnlyValues.length > 0) {
+    const avg = rateOnlyValues.reduce((a, b) => a + b, 0) / rateOnlyValues.length;
+    return {
+      targetPop: 0,
+      resultCount: 0,
+      rate: Number(avg.toFixed(2)),
+      matchedRows: filtered.length,
+    };
+  }
+  return null;
+}
+
+interface HdcSyncParams {
+  baseUrl: string;
+  changwatCode: string;
+  amphurCode: string;
+  fiscalYear: string;
+  customEndpoints?: Record<string, string>;
+}
+
+async function runHdcSync(params: HdcSyncParams) {
+  const cleanBase = params.baseUrl.replace(/\/+$/, '');
+  const baseCheck = validateMophUrl(cleanBase);
+  if (!baseCheck) {
+    return {
+      status: 'failed' as const,
+      tablesChecked: 0,
+      recordsUpdated: 0,
+      parsedMetrics: {} as Record<string, { targetPop: number; resultCount: number; rate: number }>,
+      tableReports: [] as Array<{ kpiCode: string; table: string; url: string; ok: boolean; detail: string; matchedRows: number }>,
+      message: 'URL ของระบบ HDC ต้องขึ้นต้นด้วย https:// และเป็นโดเมนทางการ *.moph.go.th เท่านั้น',
+    };
+  }
+
+  const parsedMetrics: Record<string, { targetPop: number; resultCount: number; rate: number }> = {};
+  const tableReports: Array<{
+    kpiCode: string;
+    table: string;
+    url: string;
+    ok: boolean;
+    detail: string;
+    matchedRows: number;
+  }> = [];
+
+  let successCount = 0;
+  let totalMatchedRows = 0;
+
+  for (const item of DEFAULT_HDC_TABLES) {
+    const overrideUrl = params.customEndpoints?.[item.kpiCode]?.trim();
+    const candidateUrl = overrideUrl
+      ? overrideUrl
+      : `${cleanBase}/api/report_data?table=${encodeURIComponent(item.table)}&year=${encodeURIComponent(params.fiscalYear)}&province=${encodeURIComponent(params.changwatCode)}`;
+
+    const validated = validateMophUrl(candidateUrl);
+    if (!validated) {
+      tableReports.push({
+        kpiCode: item.kpiCode,
+        table: item.table,
+        url: candidateUrl,
+        ok: false,
+        detail: 'ไม่อนุญาต URL นอกโดเมน *.moph.go.th',
+        matchedRows: 0,
+      });
+      continue;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7000);
+
+    try {
+      const resp = await fetch(validated.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'DonPhut-NCDs-Dashboard/1.0',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!resp.ok) {
+        tableReports.push({
+          kpiCode: item.kpiCode,
+          table: item.table,
+          url: validated.toString(),
+          ok: false,
+          detail: `HTTP ${resp.status} จากเซิร์ฟเวอร์ต้นทาง`,
+          matchedRows: 0,
+        });
+        continue;
+      }
+
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('json')) {
+        tableReports.push({
+          kpiCode: item.kpiCode,
+          table: item.table,
+          url: validated.toString(),
+          ok: false,
+          detail: 'รูปแบบตอบกลับไม่ใช่ JSON (อาจเป็นหน้า HTML หรือปิดปรับปรุง)',
+          matchedRows: 0,
+        });
+        continue;
+      }
+
+      const json = (await resp.json()) as unknown;
+      const rows = extractRows(json);
+      const agg = aggregateRowsForDistrict(rows, params.amphurCode);
+
+      if (!agg) {
+        tableReports.push({
+          kpiCode: item.kpiCode,
+          table: item.table,
+          url: validated.toString(),
+          ok: false,
+          detail: `ดึง JSON ได้ ${rows.length} แถว แต่ไม่พบข้อมูลรหัสอำเภอ ${params.amphurCode}`,
+          matchedRows: 0,
+        });
+        continue;
+      }
+
+      successCount += 1;
+      totalMatchedRows += agg.matchedRows;
+      parsedMetrics[item.kpiCode] = {
+        targetPop: agg.targetPop,
+        resultCount: agg.resultCount,
+        rate: agg.rate,
+      };
+      tableReports.push({
+        kpiCode: item.kpiCode,
+        table: item.table,
+        url: validated.toString(),
+        ok: true,
+        detail: `พบ ${agg.matchedRows} แถว (อัตรา ${agg.rate}%)`,
+        matchedRows: agg.matchedRows,
+      });
+    } catch (err) {
+      clearTimeout(timeout);
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      tableReports.push({
+        kpiCode: item.kpiCode,
+        table: item.table,
+        url: validated.toString(),
+        ok: false,
+        detail: isTimeout ? 'หมดเวลาเชื่อมต่อ (Timeout 7 วินาที)' : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ HDC ต้นทางได้',
+        matchedRows: 0,
+      });
+    }
+  }
+
+  const status: 'success' | 'partial' | 'failed' =
+    successCount === DEFAULT_HDC_TABLES.length
+      ? 'success'
+      : successCount > 0
+      ? 'partial'
+      : 'failed';
+
+  const message =
+    status === 'success'
+      ? `ซิงค์ข้อมูลจาก HDC Open Data สำเร็จครบทั้ง ${successCount} ตัวชี้วัด (${totalMatchedRows} แถว)`
+      : status === 'partial'
+      ? `ซิงค์สำเร็จบางส่วน ${successCount}/${DEFAULT_HDC_TABLES.length} ตัวชี้วัด กรุณาตรวจสอบตารางที่เชื่อมต่อไม่ได้หรือนำเข้า CSV สำรอง`
+      : `ไม่สามารถดึงข้อมูลจาก HDC Open Data ได้ (${DEFAULT_HDC_TABLES.length} ตารางไม่ตอบสนอง) กรุณาตรวจสอบ Endpoint ของจังหวัด/เขต หรือใช้การนำเข้าไฟล์ CSV/JSON สำรอง`;
+
+  return {
+    status,
+    tablesChecked: DEFAULT_HDC_TABLES.length,
+    recordsUpdated: totalMatchedRows,
+    parsedMetrics,
+    tableReports,
+    message,
+  };
+}
+
+// Telegram Bot dispatcher (token read strictly from server env)
+async function sendTelegramMessage(
+  chatIdInput: string | undefined,
+  text: string
+): Promise<{ ok: boolean; status: number; error?: string; messageId?: number }> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'ยังไม่ได้ตั้งค่า TELEGRAM_BOT_TOKEN ใน Settings > Secrets ของเซิร์ฟเวอร์',
+    };
+  }
+  const chatId = (chatIdInput || process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!chatId) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'กรุณาระบุ Telegram Chat ID ก่อนส่งข้อความ',
+    };
+  }
+
+  try {
+    const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: text.slice(0, 4000),
+        disable_web_page_preview: true,
+      }),
+    });
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      description?: string;
+      result?: { message_id?: number };
+    };
+    if (!resp.ok || !data.ok) {
+      return {
+        ok: false,
+        status: resp.status === 401 ? 401 : 502,
+        error: data.description || `Telegram API ส่งกลับ HTTP ${resp.status}`,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      messageId: data.result?.message_id,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Telegram API ได้',
+    };
+  }
+}
+
+// In-memory daily auto-sync scheduler (Asia/Bangkok)
+interface SchedulerState {
+  enabled: boolean;
+  hour: number;
+  baseUrl: string;
+  changwatCode: string;
+  amphurCode: string;
+  fiscalYear: string;
+  telegramEnabled: boolean;
+  telegramChatId: string;
+  customEndpoints: Record<string, string>;
+  lastRunDate: string | null;
+  lastRunAt: string | null;
+  lastRunStatus: 'idle' | 'success' | 'partial' | 'failed';
+  lastRunMessage: string;
+}
+
+const schedulerState: SchedulerState = {
+  enabled: false,
+  hour: 7,
+  baseUrl: 'https://opendata.moph.go.th',
+  changwatCode: '19',
+  amphurCode: '1907',
+  fiscalYear: '2569',
+  telegramEnabled: false,
+  telegramChatId: process.env.TELEGRAM_CHAT_ID || '',
+  customEndpoints: {},
+  lastRunDate: null,
+  lastRunAt: null,
+  lastRunStatus: 'idle',
+  lastRunMessage: 'ยังไม่มีประวัติการรันซิงค์อัตโนมัติในเซสชันนี้',
+};
+
+function getBangkokDateTime() {
+  const now = new Date();
+  const dateFmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Bangkok',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const hourFmt = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Bangkok',
+    hour: '2-digit',
+    hour12: false,
+  });
+  return {
+    dateStr: dateFmt.format(now),
+    hour: Number(hourFmt.format(now)),
+    iso: now.toISOString(),
+  };
+}
+
+let schedulerRunning = false;
+setInterval(async () => {
+  if (!schedulerState.enabled || schedulerRunning) return;
+  const { dateStr, hour, iso } = getBangkokDateTime();
+  if (hour === schedulerState.hour && schedulerState.lastRunDate !== dateStr) {
+    schedulerRunning = true;
+    schedulerState.lastRunDate = dateStr;
+    schedulerState.lastRunAt = iso;
+    try {
+      const result = await runHdcSync({
+        baseUrl: schedulerState.baseUrl,
+        changwatCode: schedulerState.changwatCode,
+        amphurCode: schedulerState.amphurCode,
+        fiscalYear: schedulerState.fiscalYear,
+        customEndpoints: schedulerState.customEndpoints,
+      });
+      schedulerState.lastRunStatus = result.status;
+      schedulerState.lastRunMessage = result.message;
+
+      if (schedulerState.telegramEnabled && schedulerState.telegramChatId) {
+        const msg = [
+          `[ซิงค์อัตโนมัติรายวัน] NCDs คปสอ. ดอนพุด`,
+          `วันที่: ${dateStr} (เวลา ${String(schedulerState.hour).padStart(2, '0')}:00 น.)`,
+          `สถานะ: ${result.status.toUpperCase()}`,
+          `รายละเอียด: ${result.message}`,
+        ].join('\n');
+        await sendTelegramMessage(schedulerState.telegramChatId, msg);
+      }
+    } catch (err) {
+      schedulerState.lastRunStatus = 'failed';
+      schedulerState.lastRunMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      schedulerRunning = false;
+    }
+  }
+}, 60_000);
+
+// Request validation schemas
+const HdcSyncSchema = z.object({
+  baseUrl: z.string().min(8).max(300),
+  changwatCode: z.string().regex(/^\d{2,4}$/).default('19'),
+  amphurCode: z.string().regex(/^\d{4,6}$/).default('1907'),
+  fiscalYear: z.string().min(4).max(10).default('2569'),
+  customEndpoints: z.record(z.string(), z.string().max(300)).optional(),
+});
+
+const TelegramSendSchema = z.object({
+  chatId: z.string().max(64).optional(),
+  message: z.string().min(1).max(3800),
+});
+
+const ScheduleConfigSchema = z.object({
+  enabled: z.boolean(),
+  hour: z.number().int().min(0).max(23),
+  baseUrl: z.string().max(300),
+  changwatCode: z.string().regex(/^\d{2,4}$/),
+  amphurCode: z.string().regex(/^\d{4,6}$/),
+  fiscalYear: z.string().min(4).max(10),
+  telegramEnabled: z.boolean(),
+  telegramChatId: z.string().max(64),
+  customEndpoints: z.record(z.string(), z.string().max(300)).optional(),
+});
+
+const AiAnalyzeSchema = z.object({
+  weekLabel: z.string().min(1).max(100),
+  districtName: z.string().min(1).max(120).default('คปสอ. ดอนพุด จ.สระบุรี'),
+  periodLabel: z.string().min(1).max(80),
+  sourceLabel: z.string().max(160),
+  kpiComparisons: z
+    .array(
+      z.object({
+        code: z.string().max(64),
+        titleTh: z.string().max(200),
+        group: z.string().max(40),
+        rate: z.number(),
+        prevRate: z.number().nullable(),
+        delta: z.number().nullable(),
+        targetPass: z.number(),
+        direction: z.enum(['higher_better', 'lower_better']),
+        unit: z.string().max(40),
+        status: z.enum(['pass', 'warn', 'below']),
+      })
+    )
+    .min(1)
+    .max(20),
+  unitHighlights: z
+    .array(
+      z.object({
+        hospcode: z.string().max(20),
+        name: z.string().max(120),
+        tambon: z.string().max(80),
+        passCount: z.number(),
+        belowCount: z.number(),
+        weakestKpi: z.string().max(120),
+        weakestRate: z.number().nullable(),
+      })
+    )
+    .max(20),
+});
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
+
+  // Health endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'donphut-ncds-dashboard' });
+  });
+
+  // Telegram config status (never exposes token)
+  app.get('/api/telegram/status', requireAuth, (_req, res) => {
+    res.json({
+      tokenConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+      hasDefaultChatId: Boolean(process.env.TELEGRAM_CHAT_ID?.trim()),
+    });
+  });
+
+  // Send real Telegram Bot notification
+  app.post('/api/telegram/send', requireAuth, async (req, res) => {
+    const parsed = TelegramSendSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'ข้อมูลข้อความ Telegram ไม่ถูกต้อง' });
+      return;
+    }
+    const result = await sendTelegramMessage(parsed.data.chatId, parsed.data.message);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, messageId: result.messageId });
+  });
+
+  // HDC Open Data real proxy sync
+  app.post('/api/hdc/sync', requireAuth, async (req, res) => {
+    const parsed = HdcSyncSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'ค่าพารามิเตอร์ HDC Open Data ไม่ถูกต้อง' });
+      return;
+    }
+    const result = await runHdcSync(parsed.data);
+    res.json(result);
+  });
+
+  // Daily auto-sync scheduler endpoints
+  app.get('/api/schedule/status', requireAuth, (_req, res) => {
+    res.json({
+      enabled: schedulerState.enabled,
+      hour: schedulerState.hour,
+      lastRunDate: schedulerState.lastRunDate,
+      lastRunAt: schedulerState.lastRunAt,
+      lastRunStatus: schedulerState.lastRunStatus,
+      lastRunMessage: schedulerState.lastRunMessage,
+      serverTimeBkk: getBangkokDateTime().iso,
+    });
+  });
+
+  app.post('/api/schedule/config', requireAuth, (req, res) => {
+    const parsed = ScheduleConfigSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'การตั้งค่าตารางเวลาซิงค์ไม่ถูกต้อง' });
+      return;
+    }
+    if (parsed.data.baseUrl && !validateMophUrl(parsed.data.baseUrl)) {
+      res.status(400).json({ error: 'URL ของระบบ HDC ต้องเป็น https://*.moph.go.th เท่านั้น' });
+      return;
+    }
+    schedulerState.enabled = parsed.data.enabled;
+    schedulerState.hour = parsed.data.hour;
+    schedulerState.baseUrl = parsed.data.baseUrl;
+    schedulerState.changwatCode = parsed.data.changwatCode;
+    schedulerState.amphurCode = parsed.data.amphurCode;
+    schedulerState.fiscalYear = parsed.data.fiscalYear;
+    schedulerState.telegramEnabled = parsed.data.telegramEnabled;
+    schedulerState.telegramChatId = parsed.data.telegramChatId;
+    schedulerState.customEndpoints = parsed.data.customEndpoints || {};
+    res.json({ ok: true, enabled: schedulerState.enabled, hour: schedulerState.hour });
+  });
+
+  // Weekly trend executive analysis via Gemini AI (Interactions API)
+  app.post('/api/ai/analyze', requireAuth, async (req, res) => {
+    const parsed = AiAnalyzeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'ข้อมูลตัวชี้วัดสำหรับวิเคราะห์ไม่ครบถ้วน' });
+      return;
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'ไม่พบ GEMINI_API_KEY บนเซิร์ฟเวอร์ กรุณาตรวจสอบค่าคีย์ใน Settings > Secrets',
+      });
+      return;
+    }
+
+    const promptLines = [
+      `วิเคราะห์ผลการดำเนินงานโรคไม่ติดต่อเรื้อรัง (NCDs) ประจำสัปดาห์ สำหรับ ${parsed.data.districtName}`,
+      `ช่วงเวลา: ${parsed.data.weekLabel} (${parsed.data.periodLabel}) · แหล่งข้อมูล: ${parsed.data.sourceLabel}`,
+      '',
+      'สรุปตัวชี้วัดระดับอำเภอ (เทียบเกณฑ์เป้าหมายและสัปดาห์ก่อนหน้า):',
+      ...parsed.data.kpiComparisons.map((k) => {
+        const deltaText =
+          k.delta === null
+            ? 'ยังไม่มีข้อมูลสัปดาห์ก่อน'
+            : `${k.delta >= 0 ? '+' : ''}${k.delta.toFixed(2)} ${k.unit}`;
+        const dirText = k.direction === 'higher_better' ? 'สูงกว่ายิ่งดี' : 'ต่ำกว่ายิ่งดี';
+        return `- ${k.titleTh}: ${k.rate.toFixed(2)} ${k.unit} (เป้า ${k.targetPass} ${k.unit}, ${dirText}, เปลี่ยนแปลง ${deltaText}, สถานะ ${k.status})`;
+      }),
+      '',
+      'สรุปรายหน่วยบริการ (รพ.แม่ข่าย / รพ.สต.):',
+      ...parsed.data.unitHighlights.map(
+        (u) =>
+          `- ${u.name} (ต.${u.tambon}, ${u.hospcode}): ผ่านเกณฑ์ ${u.passCount} ตัว, ต่ำกว่าเกณฑ์ ${u.belowCount} ตัว, จุดอ่อนที่สุดคือ ${u.weakestKpi} (${u.weakestRate ?? '-'})`
+      ),
+      '',
+      'กรุณาเขียนรายงานสรุปผู้บริหารภาษาไทยที่กระชับ เป็นทางการ เหมาะสำหรับใช้ในที่ประชุม คปสอ. ดอนพุด โดยระบุชื่อหน่วยบริการและตัวเลขจริงจากข้อมูลข้างต้นเท่านั้น ห้ามแต่งตัวเลขเพิ่มเติม',
+    ].join('\n');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'คุณคือนักวิเคราะห์ข้อมูลสาธารณสุขระดับอำเภอ ตอบกลับเป็น JSON ภาษาไทยที่ชัดเจน ตรงประเด็น อ้างอิงตัวเลขจากข้อมูลที่ส่งมาเท่านั้น',
+        input: promptLines,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              headlineTh: {
+                type: 'string',
+                description: 'หัวข้อสรุปสถานการณ์ประจำสัปดาห์ 1 ประโยคสั้นๆ',
+              },
+              summaryTh: {
+                type: 'string',
+                description: 'บทวิเคราะห์ภาพรวมผู้บริหาร 2-4 ประโยค ระบุตัวเลขสำคัญและแนวโน้มเปลี่ยนแปลง',
+              },
+              strengths: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'จุดแข็งหรือตัวชี้วัดที่ผ่านเกณฑ์โดดเด่น 2-4 ข้อ',
+              },
+              urgentUnits: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'หน่วยบริการหรือประเด็นที่ต้องเร่งติดตามสัปดาห์นี้ 2-4 ข้อ',
+              },
+              actionPlan: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'ข้อเสนอแนะเชิงปฏิบัติสำหรับทีม คปสอ. และ รพ.สต. 3-5 ข้อ',
+              },
+            },
+            required: ['headlineTh', 'summaryTh', 'strengths', 'urgentUnits', 'actionPlan'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'AI ไม่ได้ส่งข้อความวิเคราะห์กลับมา กรุณาลองใหม่อีกครั้ง' });
+        return;
+      }
+
+      const result = JSON.parse(rawText) as {
+        headlineTh: string;
+        summaryTh: string;
+        strengths: string[];
+        urgentUnits: string[];
+        actionPlan: string[];
+      };
+
+      res.json({
+        headlineTh: String(result.headlineTh || '').slice(0, 240),
+        summaryTh: String(result.summaryTh || '').slice(0, 4000),
+        strengths: Array.isArray(result.strengths) ? result.strengths.slice(0, 8).map(String) : [],
+        urgentUnits: Array.isArray(result.urgentUnits) ? result.urgentUnits.slice(0, 8).map(String) : [],
+        actionPlan: Array.isArray(result.actionPlan) ? result.actionPlan.slice(0, 8).map(String) : [],
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Gemini analyze error:', msg);
+      res.status(502).json({
+        error: `เกิดข้อผิดพลาดในการวิเคราะห์ด้วย AI: ${msg.slice(0, 200)}`,
+      });
+    }
+  });
+
+  // Mount Vite middleware in development or static dist in production
+  const distDir = path.resolve(__dirname, 'dist');
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'));
+
+  if (isProd) {
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  const PORT = Number(process.env.PORT || 3000);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NCDs Don Phut Dashboard server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

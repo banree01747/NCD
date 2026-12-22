@@ -1,0 +1,317 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'banree01747@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerResource() {
+      return isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    function isOwnerIncoming(data) {
+      return isVerified() && data.ownerId == request.auth.uid;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // Entity validation blueprints (mirrored from firebase-blueprint.json)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'organization', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('organization' in data) || (data.organization is string && data.organization.size() <= 160))
+        && data.role is string && data.role in ['admin', 'officer']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKpiTarget(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'titleTh', 'shortLabel', 'group',
+          'hdcTable', 'unit', 'direction', 'targetPass', 'targetWarn',
+          'displayOrder', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'titleTh', 'shortLabel', 'group',
+          'hdcTable', 'unit', 'direction', 'targetPass', 'targetWarn',
+          'descriptionTh', 'displayOrder', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 64 && data.code.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.titleTh is string && data.titleTh.size() >= 1 && data.titleTh.size() <= 200
+        && data.shortLabel is string && data.shortLabel.size() >= 1 && data.shortLabel.size() <= 80
+        && data.group is string && data.group in ['screening', 'control', 'cvd_ckd', 'incidence_mortality']
+        && data.hdcTable is string && data.hdcTable.size() <= 80
+        && data.unit is string && data.unit.size() <= 40
+        && data.direction is string && data.direction in ['higher_better', 'lower_better']
+        && data.targetPass is number && data.targetPass >= 0 && data.targetPass <= 10000
+        && data.targetWarn is number && data.targetWarn >= 0 && data.targetWarn <= 10000
+        && (!('descriptionTh' in data) || (data.descriptionTh is string && data.descriptionTh.size() <= 500))
+        && data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSnapshot(data) {
+      return data.keys().hasAll([
+          'ownerId', 'snapshotDate', 'fiscalYear', 'periodLabel',
+          'source', 'sourceLabel', 'districtMetrics', 'unitSummaries',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'snapshotDate', 'fiscalYear', 'periodLabel',
+          'source', 'sourceLabel', 'districtMetrics', 'unitSummaries',
+          'note', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.snapshotDate is string && data.snapshotDate.size() >= 8 && data.snapshotDate.size() <= 20 && data.snapshotDate.matches('^[0-9\\-]+$')
+        && data.fiscalYear is string && data.fiscalYear.size() >= 4 && data.fiscalYear.size() <= 10
+        && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80
+        && data.source is string && data.source in ['hdc_api', 'csv_import', 'json_import', 'baseline_seed']
+        && data.sourceLabel is string && data.sourceLabel.size() <= 160
+        && data.districtMetrics is map && data.districtMetrics.size() <= 25
+        && data.unitSummaries is list && data.unitSummaries.size() <= 20
+        && (data.unitSummaries.size() == 0 || data.unitSummaries[0] is map)
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyReport(data) {
+      return data.keys().hasAll([
+          'ownerId', 'weekLabel', 'snapshotId', 'summaryTh',
+          'strengths', 'urgentUnits', 'actionPlan', 'wowHighlights',
+          'generatedBy', 'telegramSent', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'weekLabel', 'snapshotId', 'prevSnapshotId', 'headlineTh',
+          'summaryTh', 'strengths', 'urgentUnits', 'actionPlan', 'wowHighlights',
+          'generatedBy', 'telegramSent', 'telegramSentAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.weekLabel is string && data.weekLabel.size() >= 1 && data.weekLabel.size() <= 100
+        && data.snapshotId is string && isValidId(data.snapshotId)
+        && (!('prevSnapshotId' in data) || (data.prevSnapshotId is string && data.prevSnapshotId.size() <= 128))
+        && (!('headlineTh' in data) || (data.headlineTh is string && data.headlineTh.size() <= 240))
+        && data.summaryTh is string && data.summaryTh.size() >= 1 && data.summaryTh.size() <= 4000
+        && isBoundedStringList(data.strengths, 10)
+        && isBoundedStringList(data.urgentUnits, 10)
+        && isBoundedStringList(data.actionPlan, 10)
+        && data.wowHighlights is list && data.wowHighlights.size() <= 20
+        && (data.wowHighlights.size() == 0 || data.wowHighlights[0] is map)
+        && data.generatedBy is string && data.generatedBy in ['gemini_ai', 'statistical']
+        && data.telegramSent is bool
+        && (!('telegramSentAt' in data) || (data.telegramSentAt is string && data.telegramSentAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'source', 'status', 'tablesChecked',
+          'recordsUpdated', 'message', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'source', 'status', 'endpointUrl',
+          'tablesChecked', 'recordsUpdated', 'message', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.source is string && data.source in ['hdc_api', 'auto_daily', 'csv_import', 'json_import', 'baseline_seed']
+        && data.status is string && data.status in ['success', 'partial', 'failed']
+        && (!('endpointUrl' in data) || (data.endpointUrl is string && data.endpointUrl.size() <= 300))
+        && data.tablesChecked is number && data.tablesChecked >= 0 && data.tablesChecked <= 100
+        && data.recordsUpdated is number && data.recordsUpdated >= 0 && data.recordsUpdated <= 10000
+        && data.message is string && data.message.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppSetting(data) {
+      return data.keys().hasAll([
+          'ownerId', 'districtName', 'provinceName', 'changwatCode', 'amphurCode',
+          'healthRegion', 'hdcBaseUrl', 'fiscalYear', 'autoSyncEnabled',
+          'autoSyncHour', 'telegramEnabled', 'telegramChatId',
+          'alertOnBelowTarget', 'alertWeeklyDigest', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'districtName', 'provinceName', 'changwatCode', 'amphurCode',
+          'healthRegion', 'hdcBaseUrl', 'fiscalYear', 'autoSyncEnabled',
+          'autoSyncHour', 'telegramEnabled', 'telegramChatId',
+          'alertOnBelowTarget', 'alertWeeklyDigest', 'customEndpoints',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.districtName is string && data.districtName.size() >= 1 && data.districtName.size() <= 120
+        && data.provinceName is string && data.provinceName.size() >= 1 && data.provinceName.size() <= 80
+        && data.changwatCode is string && data.changwatCode.size() >= 2 && data.changwatCode.size() <= 4 && data.changwatCode.matches('^[0-9]+$')
+        && data.amphurCode is string && data.amphurCode.size() >= 4 && data.amphurCode.size() <= 6 && data.amphurCode.matches('^[0-9]+$')
+        && data.healthRegion is string && data.healthRegion.size() >= 1 && data.healthRegion.size() <= 4 && data.healthRegion.matches('^[0-9]+$')
+        && data.hdcBaseUrl is string && data.hdcBaseUrl.size() <= 300
+        && data.fiscalYear is string && data.fiscalYear.size() >= 4 && data.fiscalYear.size() <= 10
+        && data.autoSyncEnabled is bool
+        && data.autoSyncHour is number && data.autoSyncHour >= 0 && data.autoSyncHour <= 23
+        && data.telegramEnabled is bool
+        && data.telegramChatId is string && data.telegramChatId.size() <= 64
+        && data.alertOnBelowTarget is bool
+        && data.alertWeeklyDigest is bool
+        && (!('customEndpoints' in data) || (data.customEndpoints is map && data.customEndpoints.size() <= 20))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. Private User Profiles (PII Isolated)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && (incoming().role == 'officer' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidUserProfile(incoming())
+        && isVerified() && isValidId(userId)
+        && (request.auth.uid == userId || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (incoming().role == existing().role || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'organization', 'updatedAt', 'role']);
+      allow delete: if false;
+    }
+
+    // 2. Customizable KPI Targets
+    match /kpiTargets/{kpiId} {
+      allow get: if isValidId(kpiId) && isOwnerResource();
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(kpiId)
+        && isOwnerIncoming(incoming())
+        && isValidKpiTarget(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidKpiTarget(incoming())
+        && isValidId(kpiId)
+        && isOwnerResource()
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleTh', 'shortLabel', 'hdcTable', 'unit', 'direction',
+          'targetPass', 'targetWarn', 'descriptionTh', 'displayOrder', 'updatedAt'
+        ]);
+      allow delete: if isValidId(kpiId) && isOwnerResource();
+    }
+
+    // 3. District & Unit Snapshots
+    match /snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && isOwnerResource();
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(snapshotId)
+        && isOwnerIncoming(incoming())
+        && isValidSnapshot(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidSnapshot(incoming())
+        && isValidId(snapshotId)
+        && isOwnerResource()
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'periodLabel', 'sourceLabel', 'districtMetrics', 'unitSummaries', 'note', 'updatedAt'
+        ]);
+      allow delete: if isValidId(snapshotId) && isOwnerResource();
+    }
+
+    // 4. Weekly Trend & AI Analysis Reports
+    match /weeklyReports/{reportId} {
+      allow get: if isValidId(reportId) && isOwnerResource();
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(reportId)
+        && isOwnerIncoming(incoming())
+        && isValidWeeklyReport(incoming())
+        && exists(/databases/$(database)/documents/snapshots/$(incoming().snapshotId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidWeeklyReport(incoming())
+        && isValidId(reportId)
+        && isOwnerResource()
+        && incoming().ownerId == existing().ownerId
+        && incoming().snapshotId == existing().snapshotId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'telegramSent', 'telegramSentAt', 'headlineTh', 'summaryTh',
+          'strengths', 'urgentUnits', 'actionPlan', 'wowHighlights', 'updatedAt'
+        ]);
+      allow delete: if isValidId(reportId) && isOwnerResource();
+    }
+
+    // 5. HDC Sync & Import Audit Logs (Append-only)
+    match /syncLogs/{logId} {
+      allow get: if isValidId(logId) && isOwnerResource();
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(logId)
+        && isOwnerIncoming(incoming())
+        && isValidSyncLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    // 6. District Operational & Alert Settings (No Secrets)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isOwnerResource();
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(settingId)
+        && isOwnerIncoming(incoming())
+        && isValidAppSetting(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidAppSetting(incoming())
+        && isValidId(settingId)
+        && isOwnerResource()
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'districtName', 'provinceName', 'changwatCode', 'amphurCode',
+          'healthRegion', 'hdcBaseUrl', 'fiscalYear', 'autoSyncEnabled',
+          'autoSyncHour', 'telegramEnabled', 'telegramChatId',
+          'alertOnBelowTarget', 'alertWeeklyDigest', 'customEndpoints', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}
