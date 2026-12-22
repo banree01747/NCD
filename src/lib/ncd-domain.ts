@@ -1103,4 +1103,183 @@ export function buildActionPlanTelegramMessage(
   ].join('\n');
 }
 
+// ---------- Executive Meeting Minutes & Resolutions ----------
+
+export type MeetingMinuteStatus = 'draft' | 'approved';
+
+export interface MeetingResolutionItem {
+  id: string;
+  text: string;
+  hospcode: string;
+  unitName: string;
+  kpiCode: string;
+  ownerName: string;
+  dueDate: string; // YYYY-MM-DD
+  linkedPlanId?: string;
+}
+
+export interface MeetingMinuteRecord {
+  id: string;
+  ownerId: string;
+  meetingDate: string; // YYYY-MM-DD
+  title: string;
+  fiscalYear: string;
+  chairperson?: string;
+  location?: string;
+  attendees?: string;
+  summary: string;
+  resolutions: MeetingResolutionItem[];
+  status: MeetingMinuteStatus;
+  createdAtMs?: number;
+}
+
+// ---------- Data Quality & Anomaly Audit ----------
+
+export type DataQualitySeverity = 'critical' | 'warning';
+export type DataQualityKind = 'missing_unit' | 'missing_kpi' | 'zero_target' | 'out_of_range' | 'sharp_drop';
+
+export interface DataQualityIssue {
+  id: string;
+  severity: DataQualitySeverity;
+  kind: DataQualityKind;
+  hospcode: string;
+  unitName: string;
+  kpiCode?: string;
+  kpiLabel?: string;
+  message: string;
+}
+
+export function analyzeDataQuality(
+  kpis: KpiTargetRecord[],
+  latestSnapshot: NcdSnapshotRecord | null,
+  prevSnapshot: NcdSnapshotRecord | null
+): DataQualityIssue[] {
+  if (!latestSnapshot) return [];
+  const issues: DataQualityIssue[] = [];
+
+  const presentCodes = new Set(latestSnapshot.unitSummaries.map((u) => u.hospcode));
+  for (const unit of DON_PHUT_UNITS) {
+    if (!presentCodes.has(unit.hospcode)) {
+      issues.push({
+        id: `missing_unit_${unit.hospcode}`,
+        severity: 'critical',
+        kind: 'missing_unit',
+        hospcode: unit.hospcode,
+        unitName: unit.shortName,
+        message: `${unit.shortName} ยังไม่มีข้อมูลในรอบ ${latestSnapshot.periodLabel}`,
+      });
+    }
+  }
+
+  for (const unit of latestSnapshot.unitSummaries) {
+    const unitMeta = DON_PHUT_UNITS.find((u) => u.hospcode === unit.hospcode);
+    const shortName = unitMeta?.shortName || unit.name;
+    const prevUnit = prevSnapshot?.unitSummaries.find((p) => p.hospcode === unit.hospcode);
+
+    for (const kpi of kpis) {
+      const m = unit.metrics[kpi.code];
+      if (!m) {
+        issues.push({
+          id: `missing_${unit.hospcode}_${kpi.code}`,
+          severity: 'warning',
+          kind: 'missing_kpi',
+          hospcode: unit.hospcode,
+          unitName: shortName,
+          kpiCode: kpi.code,
+          kpiLabel: kpi.shortLabel,
+          message: `ขาดข้อมูลตัวชี้วัด "${kpi.shortLabel}"`,
+        });
+        continue;
+      }
+
+      if (m.rate < 0 || (kpi.unit === '%' && m.rate > 100.5)) {
+        issues.push({
+          id: `range_${unit.hospcode}_${kpi.code}`,
+          severity: 'critical',
+          kind: 'out_of_range',
+          hospcode: unit.hospcode,
+          unitName: shortName,
+          kpiCode: kpi.code,
+          kpiLabel: kpi.shortLabel,
+          message: `ค่า "${kpi.shortLabel}" ผิดปกติ (${m.rate.toFixed(1)}${kpi.unit}) เกินขอบเขต 0–100%`,
+        });
+      } else if (m.targetPop === 0 && m.resultCount === 0 && m.rate === 0) {
+        issues.push({
+          id: `zero_${unit.hospcode}_${kpi.code}`,
+          severity: 'warning',
+          kind: 'zero_target',
+          hospcode: unit.hospcode,
+          unitName: shortName,
+          kpiCode: kpi.code,
+          kpiLabel: kpi.shortLabel,
+          message: `"${kpi.shortLabel}" มีกลุ่มเป้าหมายและผลงานเป็น 0`,
+        });
+      }
+
+      const prevM = prevUnit?.metrics[kpi.code];
+      if (prevM && kpi.unit === '%') {
+        const delta = m.rate - prevM.rate;
+        const worsened =
+          kpi.direction === 'higher_better' ? delta <= -15 : delta >= 15;
+        if (worsened) {
+          issues.push({
+            id: `drop_${unit.hospcode}_${kpi.code}`,
+            severity: 'warning',
+            kind: 'sharp_drop',
+            hospcode: unit.hospcode,
+            unitName: shortName,
+            kpiCode: kpi.code,
+            kpiLabel: kpi.shortLabel,
+            message: `"${kpi.shortLabel}" เปลี่ยนแปลงแรงจากรอบก่อน (${prevM.rate.toFixed(1)}% → ${m.rate.toFixed(1)}%)`,
+          });
+        }
+      }
+    }
+  }
+
+  return issues.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'critical' ? -1 : 1));
+}
+
+// ---------- Thai Public Health Fiscal Quarter Helpers (Oct–Sep) ----------
+
+export type FiscalQuarterKey = 'Q1' | 'Q2' | 'Q3' | 'Q4';
+
+export const THAI_FISCAL_QUARTERS: Array<{
+  key: FiscalQuarterKey;
+  labelTh: string;
+  monthsLabel: string;
+  cumulativePct: number; // share of annual target expected by end of quarter
+}> = [
+  { key: 'Q1', labelTh: 'ไตรมาส 1 (Q1)', monthsLabel: 'ต.ค. – ธ.ค.', cumulativePct: 0.25 },
+  { key: 'Q2', labelTh: 'ไตรมาส 2 (Q2)', monthsLabel: 'ม.ค. – มี.ค.', cumulativePct: 0.5 },
+  { key: 'Q3', labelTh: 'ไตรมาส 3 (Q3)', monthsLabel: 'เม.ย. – มิ.ย.', cumulativePct: 0.75 },
+  { key: 'Q4', labelTh: 'ไตรมาส 4 (Q4)', monthsLabel: 'ก.ค. – ก.ย.', cumulativePct: 1.0 },
+];
+
+export function getThaiFiscalQuarter(dateIso: string): FiscalQuarterKey {
+  const parts = dateIso.split('-');
+  const month = Number(parts[1] || 1);
+  if (month >= 10 && month <= 12) return 'Q1';
+  if (month >= 1 && month <= 3) return 'Q2';
+  if (month >= 4 && month <= 6) return 'Q3';
+  return 'Q4';
+}
+
+export function getCumulativeQuarterTarget(
+  targetPass: number,
+  direction: KpiDirection,
+  quarter: FiscalQuarterKey,
+  kpiGroup: KpiGroup
+): number {
+  if (direction === 'lower_better') return targetPass;
+  // Control rates (HbA1c, BP, CKD stage) stay evaluated against full quality threshold each quarter;
+  // coverage/screening KPIs accumulate linearly 25/50/75/100% across Q1-Q4.
+  if (kpiGroup === 'control' || kpiGroup === 'sp_ckd') return targetPass;
+  const qMeta = THAI_FISCAL_QUARTERS.find((q) => q.key === quarter);
+  const factor = qMeta ? qMeta.cumulativePct : 1;
+  return Number((targetPass * factor).toFixed(1));
+}
+
+
+
 

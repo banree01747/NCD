@@ -13,6 +13,7 @@ import {
   KPI_GROUP_META,
   type AppSettingRecord,
   type KpiTargetRecord,
+  type MeetingMinuteRecord,
   type MetricValue,
   type NcdSnapshotRecord,
   type WeeklyReportRecord,
@@ -23,7 +24,9 @@ interface Props {
   latestSnapshot: NcdSnapshotRecord | null;
   prevSnapshot: NcdSnapshotRecord | null;
   latestReport: WeeklyReportRecord | null;
+  latestMeetingMinute?: MeetingMinuteRecord | null;
   settings: AppSettingRecord | null;
+  headlessPrintOnly?: boolean;
 }
 
 type ReportScopeMode = 'district' | 'tambon' | 'unit';
@@ -33,7 +36,9 @@ export const ReportPrintView: React.FC<Props> = ({
   latestSnapshot,
   prevSnapshot,
   latestReport,
+  latestMeetingMinute = null,
   settings,
+  headlessPrintOnly = false,
 }) => {
   const [scopeMode, setScopeMode] = useState<ReportScopeMode>('district');
   const [selectedTambon, setSelectedTambon] = useState<string>('ดอนพุด');
@@ -262,10 +267,36 @@ export const ReportPrintView: React.FC<Props> = ({
       XLSX.utils.book_append_sheet(wb, wsSummary, 'บทสรุปผู้บริหาร');
     }
 
+    if (latestMeetingMinute && latestMeetingMinute.resolutions.length > 0) {
+      const minuteRows = latestMeetingMinute.resolutions.map((r, idx) => ({
+        'ลำดับ': idx + 1,
+        'การประชุม': latestMeetingMinute.title,
+        'วันที่ประชุม': formatThaiDate(latestMeetingMinute.meetingDate),
+        'มติ / ข้อสั่งการ': r.text,
+        'หน่วยรับผิดชอบ': r.unitName,
+        'ผู้ติดตาม': r.ownerName || '',
+        'กำหนดส่ง': formatThaiDate(r.dueDate),
+        'เชื่อมแผนแก้ไข': r.linkedPlanId ? 'สร้างแล้ว' : 'ยังไม่สร้าง',
+      }));
+      const wsMin = XLSX.utils.json_to_sheet(minuteRows);
+      wsMin['!cols'] = [
+        { wch: 8 },
+        { wch: 30 },
+        { wch: 16 },
+        { wch: 46 },
+        { wch: 22 },
+        { wch: 20 },
+        { wch: 16 },
+        { wch: 14 },
+      ];
+      XLSX.utils.book_append_sheet(wb, wsMin, 'มติประชุม คปสอ.');
+    }
+
     XLSX.writeFile(wb, `NCDs_DonPhut_${getScopeSuffix()}_${latestSnapshot.snapshotDate}.xlsx`);
   };
 
   if (!latestSnapshot) {
+    if (headlessPrintOnly) return null;
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-600">
         ยังไม่มีข้อมูลสำหรับการออกรายงาน PDF ภาษาไทย กรุณาซิงค์ข้อมูลหรือนำเข้าไฟล์ CSV ก่อน
@@ -288,8 +319,9 @@ export const ReportPrintView: React.FC<Props> = ({
       : `รหัสหน่วยบริการ ${selectedUnit?.hospcode || ''} · ตำบล${selectedUnit?.tambon || ''} · ${settings?.districtName || 'คปสอ. ดอนพุด'} จ.${settings?.provinceName || 'สระบุรี'}`;
 
   return (
-    <div className="space-y-5">
+    <div className={headlessPrintOnly ? 'print-only' : 'space-y-5'}>
       {/* Toolbar hidden when printing */}
+      {!headlessPrintOnly && (
       <div className="no-print flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
@@ -364,6 +396,7 @@ export const ReportPrintView: React.FC<Props> = ({
           </button>
         </div>
       </div>
+      )}
 
       {/* Printable A4 Sheet */}
       <div className="print-container bg-white border border-slate-200 rounded-xl p-8 md:p-10 max-w-4xl mx-auto space-y-6">
@@ -678,6 +711,61 @@ export const ReportPrintView: React.FC<Props> = ({
                   </tbody>
                 </table>
               </div>
+            )}
+          </section>
+        )}
+
+        {/* Executive Meeting Minutes & Resolutions Appendix */}
+        {latestMeetingMinute && (
+          <section className="print-break-inside-avoid space-y-2.5 pt-4 border-t border-slate-200">
+            <div className="flex items-baseline justify-between gap-4">
+              <h2 className="text-sm font-semibold text-slate-900">
+                ภาคผนวก: มติที่ประชุมและข้อสั่งการ คปสอ. ดอนพุด ล่าสุด
+              </h2>
+              <span className="text-[11px] text-slate-500">
+                {formatThaiDate(latestMeetingMinute.meetingDate)} ·{' '}
+                {latestMeetingMinute.status === 'approved' ? 'รับรองมติแล้ว' : 'ร่างบันทึก'}
+              </span>
+            </div>
+            <div className="text-xs text-slate-700">
+              <strong className="text-slate-900">{latestMeetingMinute.title}</strong>
+              {latestMeetingMinute.chairperson ? ` · ประธาน: ${latestMeetingMinute.chairperson}` : ''}
+              {latestMeetingMinute.location ? ` · ${latestMeetingMinute.location}` : ''}
+            </div>
+            {latestMeetingMinute.summary && (
+              <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
+                {latestMeetingMinute.summary}
+              </p>
+            )}
+            {latestMeetingMinute.resolutions.length > 0 && (
+              <table className="w-full text-left border-collapse text-[11px] border border-slate-300">
+                <thead>
+                  <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
+                    <th className="py-1.5 px-2 border-r border-slate-300 w-10 text-center">ข้อ</th>
+                    <th className="py-1.5 px-2 border-r border-slate-300">มติ / ข้อสั่งการ</th>
+                    <th className="py-1.5 px-2 border-r border-slate-300">หน่วยรับผิดชอบ</th>
+                    <th className="py-1.5 px-2 border-r border-slate-300">ผู้ติดตาม</th>
+                    <th className="py-1.5 px-2 text-center">กำหนดส่ง</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {latestMeetingMinute.resolutions.map((r, i) => (
+                    <tr key={r.id}>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-center font-mono">
+                        {i + 1}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-slate-900">{r.text}</td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 whitespace-nowrap">
+                        {r.unitName}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200">{r.ownerName || '-'}</td>
+                      <td className="py-1.5 px-2 text-center font-mono whitespace-nowrap">
+                        {formatThaiDate(r.dueDate)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </section>
         )}

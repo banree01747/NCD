@@ -252,6 +252,31 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMeetingMinute(data) {
+      return data.keys().hasAll([
+          'ownerId', 'meetingDate', 'title', 'fiscalYear',
+          'summary', 'resolutions', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'meetingDate', 'title', 'fiscalYear',
+          'chairperson', 'location', 'attendees', 'summary',
+          'resolutions', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.meetingDate is string && data.meetingDate.size() == 10 && data.meetingDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.fiscalYear is string && data.fiscalYear.size() >= 4 && data.fiscalYear.size() <= 10
+        && (!('chairperson' in data) || (data.chairperson is string && data.chairperson.size() <= 120))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 160))
+        && (!('attendees' in data) || (data.attendees is string && data.attendees.size() <= 300))
+        && data.summary is string && data.summary.size() <= 2000
+        && data.resolutions is list && data.resolutions.size() <= 15
+        && (data.resolutions.size() == 0 || data.resolutions[0] is map)
+        && data.status is string && data.status in ['draft', 'approved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 1. Private User Profiles (PII Isolated)
     match /users/{userId} {
       allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
@@ -276,7 +301,7 @@ service cloud.firestore {
     // 2. Customizable KPI Targets (Admin Write, Verified Team Read-Only)
     match /kpiTargets/{kpiId} {
       allow get: if isValidId(kpiId) && isVerified();
-      allow list: if isVerified() && resource.data.ownerId is string;
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId >= '');
       allow create: if isValidId(kpiId)
         && isAdmin()
         && isOwnerIncoming(incoming())
@@ -300,7 +325,7 @@ service cloud.firestore {
     // 3. District & Unit Snapshots (Admin Write, Verified Team Read-Only)
     match /snapshots/{snapshotId} {
       allow get: if isValidId(snapshotId) && isVerified();
-      allow list: if isVerified() && resource.data.ownerId is string;
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId >= '');
       allow create: if isValidId(snapshotId)
         && isAdmin()
         && isOwnerIncoming(incoming())
@@ -322,7 +347,7 @@ service cloud.firestore {
     // 4. Weekly Trend & AI Analysis Reports (Admin Write, Verified Team Read-Only)
     match /weeklyReports/{reportId} {
       allow get: if isValidId(reportId) && isVerified();
-      allow list: if isVerified() && resource.data.ownerId is string;
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId >= '');
       allow create: if isValidId(reportId)
         && isAdmin()
         && isOwnerIncoming(incoming())
@@ -385,7 +410,7 @@ service cloud.firestore {
     // 7. Monthly Meeting Schedule & Report Deadlines (Admin Write, Verified Team Read-Only)
     match /calendarEvents/{eventId} {
       allow get: if isValidId(eventId) && isVerified();
-      allow list: if isVerified() && resource.data.ownerId is string;
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId >= '');
       allow create: if isValidId(eventId)
         && isAdmin()
         && isOwnerIncoming(incoming())
@@ -409,7 +434,7 @@ service cloud.firestore {
     // 8. Unit Remediation Action Plans (Admin Write, Verified Team Read-Only)
     match /actionPlans/{planId} {
       allow get: if isValidId(planId) && isVerified();
-      allow list: if isVerified() && resource.data.ownerId is string;
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId >= '');
       allow create: if isValidId(planId)
         && isAdmin()
         && isOwnerIncoming(incoming())
@@ -430,6 +455,29 @@ service cloud.firestore {
           'telegramSentAt', 'updatedAt'
         ]);
       allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // 9. Executive Meeting Minutes & Resolutions (Admin Write, Verified Team Read-Only)
+    match /meetingMinutes/{minuteId} {
+      allow get: if isValidId(minuteId) && isVerified();
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId >= '');
+      allow create: if isValidId(minuteId)
+        && isAdmin()
+        && isOwnerIncoming(incoming())
+        && isValidMeetingMinute(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidMeetingMinute(incoming())
+        && isValidId(minuteId)
+        && isAdmin()
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'meetingDate', 'title', 'fiscalYear', 'chairperson',
+          'location', 'attendees', 'summary', 'resolutions', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(minuteId) && isAdmin();
     }
   }
 }

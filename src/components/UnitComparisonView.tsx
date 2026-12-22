@@ -28,6 +28,7 @@ interface Props {
   latestSnapshot: NcdSnapshotRecord | null;
   prevSnapshot: NcdSnapshotRecord | null;
   onNavigateSync: () => void;
+  onSelectUnitScorecard?: (hospcode: string) => void;
 }
 
 type LeaderboardSort = 'score' | 'passCount' | 'delta';
@@ -60,6 +61,7 @@ export const UnitComparisonView: React.FC<Props> = ({
   latestSnapshot,
   prevSnapshot,
   onNavigateSync,
+  onSelectUnitScorecard,
 }) => {
   const [groupFilter, setGroupFilter] = useState<'all' | KpiGroup>('all');
   const [tambonFilter, setTambonFilter] = useState<string>('all');
@@ -417,7 +419,18 @@ export const UnitComparisonView: React.FC<Props> = ({
                       {row.hospcode}
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="font-medium text-slate-900">{row.name}</div>
+                      {onSelectUnitScorecard ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectUnitScorecard(row.hospcode)}
+                          className="font-medium text-slate-900 hover:text-[#0F766E] hover:underline text-left transition-colors"
+                          title="เปิดบัตรคะแนนเจาะลึก 360°"
+                        >
+                          {row.name}
+                        </button>
+                      ) : (
+                        <div className="font-medium text-slate-900">{row.name}</div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-xs text-slate-600">{row.tambon}</td>
                     <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">

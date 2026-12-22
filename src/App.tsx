@@ -4,7 +4,9 @@ import {
   Activity,
   ArrowLeftRight,
   BarChart3,
+  Building2,
   CalendarDays,
+  CalendarRange,
   CheckCircle2,
   ClipboardCheck,
   Database,
@@ -15,6 +17,9 @@ import {
   Loader2,
   LogOut,
   Menu,
+  NotebookPen,
+  Presentation,
+  Printer,
   SlidersHorizontal,
   Sparkles,
   X,
@@ -23,13 +28,17 @@ import {
 import { ActionPlanView } from './components/ActionPlanView';
 import { CalendarScheduleView } from './components/CalendarScheduleView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { MeetingMinutesView } from './components/MeetingMinutesView';
 import { OverviewView } from './components/OverviewView';
+import { PresentationModeOverlay } from './components/PresentationModeOverlay';
+import { QuarterlyComparisonView } from './components/QuarterlyComparisonView';
 import { ReportPrintView } from './components/ReportPrintView';
 import { ServicePlanView } from './components/ServicePlanView';
 import { SyncImportView } from './components/SyncImportView';
 import { TargetsTelegramView } from './components/TargetsTelegramView';
 import { TrendsView } from './components/TrendsView';
 import { UnitComparisonView } from './components/UnitComparisonView';
+import { UnitScorecardView } from './components/UnitScorecardView';
 import { WeeklyAnalysisView } from './components/WeeklyAnalysisView';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
@@ -47,6 +56,7 @@ import {
   type AppSettingRecord,
   type CalendarEventRecord,
   type KpiTargetRecord,
+  type MeetingMinuteRecord,
   type NcdSnapshotRecord,
   type SyncLogRecord,
   type WeeklyReportRecord,
@@ -55,11 +65,14 @@ import {
 type NavTab =
   | 'overview'
   | 'compare'
+  | 'scorecard'
   | 'service_plan'
+  | 'quarterly'
   | 'trends'
   | 'actions'
   | 'analysis'
   | 'calendar'
+  | 'minutes'
   | 'report'
   | 'sync'
   | 'targets';
@@ -76,7 +89,9 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'overview', label: 'ภาพรวมอำเภอ', icon: BarChart3 },
       { id: 'compare', label: 'เปรียบเทียบ 7 หน่วยบริการ', icon: ArrowLeftRight },
+      { id: 'scorecard', label: 'บัตรคะแนนรายหน่วย', icon: Building2 },
       { id: 'service_plan', label: 'Service Plan 4 สาขา', icon: Layers },
+      { id: 'quarterly', label: 'ไตรมาส Q1–Q4 & ปีงบฯ', icon: CalendarRange },
       { id: 'trends', label: 'แนวโน้ม & หน่วยบริการ', icon: LineChart },
     ],
   },
@@ -91,6 +106,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'กำหนดการ & รายงาน',
     items: [
       { id: 'calendar', label: 'ปฏิทิน & กำหนดส่งรายงาน', icon: CalendarDays },
+      { id: 'minutes', label: 'มติประชุม คปสอ.', icon: NotebookPen },
       { id: 'report', label: 'รายงาน PDF / Excel', icon: FileDown },
     ],
   },
@@ -107,11 +123,14 @@ const NAV_GROUPS: NavGroup[] = [
 const NAV_LABELS: Record<NavTab, string> = {
   overview: 'ภาพรวมอำเภอ',
   compare: 'เปรียบเทียบ 7 หน่วยบริการ',
+  scorecard: 'บัตรคะแนนเจาะลึกรายหน่วยบริการ 360°',
   service_plan: 'ข้อมูลตอบสนอง Service Plan 4 สาขา',
+  quarterly: 'เปรียบเทียบรายไตรมาส Q1–Q4 & ข้ามปีงบประมาณ',
   trends: 'แนวโน้ม & หน่วยบริการ',
   actions: 'แผนแก้ไขตัวชี้วัดตกเกณฑ์รายหน่วยบริการ',
   analysis: 'วิเคราะห์รายสัปดาห์',
   calendar: 'ปฏิทิน & กำหนดส่งรายงานประจำเดือน',
+  minutes: 'มติที่ประชุม คปสอ. ดอนพุด',
   sync: 'ซิงค์ HDC & นำเข้า',
   targets: 'เกณฑ์เป้า & Telegram',
   report: 'รายงาน PDF / Excel ภาษาไทย',
@@ -126,6 +145,9 @@ function DashboardShell() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedFiscalYear, setSelectedFiscalYear] = useState<string>('all');
+  const [scorecardHospcode, setScorecardHospcode] = useState<string>('10812');
+  const [presentationOpen, setPresentationOpen] = useState(false);
+  const [quickPrinting, setQuickPrinting] = useState(false);
 
   const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -135,6 +157,7 @@ function DashboardShell() {
   const [syncLogs, setSyncLogs] = useState<SyncLogRecord[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventRecord[]>([]);
   const [actionPlans, setActionPlans] = useState<ActionPlanRecord[]>([]);
+  const [meetingMinutes, setMeetingMinutes] = useState<MeetingMinuteRecord[]>([]);
   const [settings, setSettings] = useState<AppSettingRecord | null>(null);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -189,6 +212,7 @@ function DashboardShell() {
       setSyncLogs(data.syncLogs);
       setCalendarEvents(data.calendarEvents);
       setActionPlans(data.actionPlans);
+      setMeetingMinutes(data.meetingMinutes);
       setSettings(data.settings);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -208,6 +232,7 @@ function DashboardShell() {
       setSyncLogs([]);
       setCalendarEvents([]);
       setActionPlans([]);
+      setMeetingMinutes([]);
       setSettings(null);
     }
   }, [authReady, user, refreshWorkspace]);
@@ -269,6 +294,14 @@ function DashboardShell() {
     [actionPlans, selectedFiscalYear]
   );
 
+  const filteredMeetingMinutes = useMemo(
+    () =>
+      selectedFiscalYear === 'all'
+        ? meetingMinutes
+        : meetingMinutes.filter((m) => m.fiscalYear === selectedFiscalYear),
+    [meetingMinutes, selectedFiscalYear]
+  );
+
   const filteredReports = useMemo(() => {
     if (selectedFiscalYear === 'all') return reports;
     const validSnapIds = new Set(filteredSnapshots.map((s) => s.id));
@@ -303,6 +336,43 @@ function DashboardShell() {
   const latestSnapshot = filteredSnapshots[0] || null;
   const prevSnapshot = filteredSnapshots[1] || null;
   const latestReport = filteredReports[0] || null;
+  const latestMeetingMinute = filteredMeetingMinutes[0] || null;
+
+  const cleanupTimerRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!quickPrinting) return;
+    const handleAfterPrint = () => {
+      setQuickPrinting(false);
+    };
+    window.addEventListener('afterprint', handleAfterPrint);
+    const raf = window.requestAnimationFrame(() => {
+      const timer = window.setTimeout(() => {
+        window.print();
+      }, 80);
+      cleanupTimerRef.current = timer;
+    });
+    return () => {
+      window.removeEventListener('afterprint', handleAfterPrint);
+      window.cancelAnimationFrame(raf);
+      if (cleanupTimerRef.current !== null) {
+        window.clearTimeout(cleanupTimerRef.current);
+        cleanupTimerRef.current = null;
+      }
+    };
+  }, [quickPrinting]);
+
+  const handleQuickPrintPdf = () => {
+    if (!latestSnapshot) {
+      showToast('error', 'ยังไม่มีข้อมูลสำหรับการพิมพ์รายงาน PDF กรุณาซิงค์หรือนำเข้าข้อมูลก่อน');
+      return;
+    }
+    if (activeTab === 'report') {
+      window.print();
+      return;
+    }
+    setQuickPrinting(true);
+  };
 
   if (!authReady) {
     return (
@@ -357,6 +427,7 @@ function DashboardShell() {
   }
 
   return (
+    <>
     <div className="min-h-screen bg-[#F6F8FA] flex flex-col lg:flex-row">
       {/* Desktop Sidebar (256px) */}
       <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-white border-r border-slate-200 min-h-screen">
@@ -559,6 +630,26 @@ function DashboardShell() {
               </select>
             </label>
 
+            <button
+              type="button"
+              onClick={handleQuickPrintPdf}
+              disabled={!latestSnapshot}
+              title="พิมพ์รายงาน PDF ภาษาไทยทันที (ภาพรวมอำเภอ A4)"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#0F766E]" />
+              <span className="hidden sm:inline">พิมพ์ PDF ด่วน</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPresentationOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0F766E] bg-[#F0FDFA] text-[#0F766E] text-xs font-medium rounded-lg hover:bg-[#CCFBF1] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Presentation className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">โหมดนำเสนอ</span>
+            </button>
+
             {isAdminUser && (
               <button
                 onClick={() => setActiveTab('sync')}
@@ -577,7 +668,7 @@ function DashboardShell() {
         </header>
 
         {/* Viewport Body */}
-        <main className="flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className={`flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto ${quickPrinting ? 'no-print' : ''}`}>
           {loadingData && kpis.length === 0 ? (
             <div className="space-y-4">
               <div className="h-8 w-64 bg-slate-200 rounded animate-pulse" />
@@ -593,6 +684,7 @@ function DashboardShell() {
               {activeTab === 'overview' && (
                 <OverviewView
                   kpis={coreKpis}
+                  allKpis={kpis}
                   snapshots={filteredSnapshots}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
@@ -608,6 +700,22 @@ function DashboardShell() {
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
                   onNavigateSync={() => setActiveTab(isAdminUser ? 'sync' : 'overview')}
+                  onSelectUnitScorecard={(code) => {
+                    setScorecardHospcode(code);
+                    setActiveTab('scorecard');
+                  }}
+                />
+              )}
+              {activeTab === 'scorecard' && (
+                <UnitScorecardView
+                  selectedHospcode={scorecardHospcode}
+                  onSelectHospcode={setScorecardHospcode}
+                  kpis={kpis}
+                  latestSnapshot={latestSnapshot}
+                  prevSnapshot={prevSnapshot}
+                  actionPlans={filteredActionPlans}
+                  meetingMinutes={filteredMeetingMinutes}
+                  onNavigateTab={(tab) => setActiveTab(tab)}
                 />
               )}
               {activeTab === 'service_plan' && (
@@ -619,6 +727,13 @@ function DashboardShell() {
                   settings={settings}
                   onRefresh={refreshWorkspace}
                   onToast={showToast}
+                />
+              )}
+              {activeTab === 'quarterly' && (
+                <QuarterlyComparisonView
+                  kpis={kpis}
+                  allSnapshots={snapshots}
+                  defaultFiscalYear={selectedFiscalYear}
                 />
               )}
               {activeTab === 'trends' && <TrendsView kpis={kpis} snapshots={filteredSnapshots} />}
@@ -659,6 +774,22 @@ function DashboardShell() {
                   onToast={showToast}
                 />
               )}
+              {activeTab === 'minutes' && (
+                <MeetingMinutesView
+                  uid={user.uid}
+                  canEdit={isAdminUser}
+                  kpis={kpis}
+                  latestSnapshot={latestSnapshot}
+                  prevSnapshot={prevSnapshot}
+                  meetingMinutes={filteredMeetingMinutes}
+                  settings={settings}
+                  selectedFiscalYear={selectedFiscalYear}
+                  onOpenPresentation={() => setPresentationOpen(true)}
+                  onNavigateActions={() => setActiveTab('actions')}
+                  onRefresh={refreshWorkspace}
+                  onToast={showToast}
+                />
+              )}
               {isAdminUser && activeTab === 'sync' && (
                 <SyncImportView
                   uid={user.uid}
@@ -688,6 +819,7 @@ function DashboardShell() {
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
                   latestReport={latestReport}
+                  latestMeetingMinute={latestMeetingMinute}
                   settings={settings}
                 />
               )}
@@ -695,6 +827,18 @@ function DashboardShell() {
           )}
         </main>
       </div>
+
+      {/* Full-Screen Executive Presentation Mode */}
+      <PresentationModeOverlay
+        open={presentationOpen}
+        onClose={() => setPresentationOpen(false)}
+        kpis={kpis}
+        latestSnapshot={latestSnapshot}
+        prevSnapshot={prevSnapshot}
+        actionPlans={filteredActionPlans}
+        meetingMinutes={filteredMeetingMinutes}
+        selectedFiscalYear={selectedFiscalYear}
+      />
 
       {/* Transient Notification Toast */}
       {toast && (
@@ -722,6 +866,20 @@ function DashboardShell() {
         </div>
       )}
     </div>
+
+      {/* Headless Printable Report rendered outside the flex shell for clean A4 print layout */}
+      {quickPrinting && activeTab !== 'report' && (
+        <ReportPrintView
+          headlessPrintOnly
+          kpis={kpis}
+          latestSnapshot={latestSnapshot}
+          prevSnapshot={prevSnapshot}
+          latestReport={latestReport}
+          latestMeetingMinute={latestMeetingMinute}
+          settings={settings}
+        />
+      )}
+    </>
   );
 }
 

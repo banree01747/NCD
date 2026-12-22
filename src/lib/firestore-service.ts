@@ -25,6 +25,8 @@ import {
   type CalendarEventRecord,
   type KpiGroup,
   type KpiTargetRecord,
+  type MeetingMinuteRecord,
+  type MeetingResolutionItem,
   type NcdSnapshotRecord,
   type SyncLogRecord,
   type WeeklyReportRecord,
@@ -81,6 +83,7 @@ export async function loadAllWorkspaceData(
   settings: AppSettingRecord | null;
   calendarEvents: CalendarEventRecord[];
   actionPlans: ActionPlanRecord[];
+  meetingMinutes: MeetingMinuteRecord[];
 }> {
   // Fetch KPI targets (shared district read-only for verified team members)
   const kpiPath = 'kpiTargets';
@@ -285,7 +288,36 @@ export async function loadAllWorkspaceData(
     handleFirestoreError(error, OperationType.LIST, planPath);
   }
 
-  return { kpis, snapshots, reports, syncLogs, settings, calendarEvents, actionPlans };
+  // Fetch executive meeting minutes
+  const minPath = 'meetingMinutes';
+  let meetingMinutes: MeetingMinuteRecord[] = [];
+  try {
+    const q = query(collection(db, minPath), where('ownerId', '>=', ''), limit(60));
+    const snap = await getDocs(q);
+    meetingMinutes = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: data.ownerId,
+          meetingDate: data.meetingDate,
+          title: data.title,
+          fiscalYear: data.fiscalYear,
+          chairperson: data.chairperson || '',
+          location: data.location || '',
+          attendees: data.attendees || '',
+          summary: data.summary || '',
+          resolutions: Array.isArray(data.resolutions) ? (data.resolutions as MeetingResolutionItem[]) : [],
+          status: data.status === 'approved' ? 'approved' : 'draft',
+          createdAtMs: toTimestampMs(data.createdAt),
+        } as MeetingMinuteRecord;
+      })
+      .sort((a, b) => b.meetingDate.localeCompare(a.meetingDate) || (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, minPath);
+  }
+
+  return { kpis, snapshots, reports, syncLogs, settings, calendarEvents, actionPlans, meetingMinutes };
 }
 
 // Re-export helper so callers can derive linked event category consistently
@@ -915,5 +947,101 @@ export async function deleteActionPlanWithLinkedEvent(plan: ActionPlanRecord): P
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function createMeetingMinute(
+  uid: string,
+  data: Omit<MeetingMinuteRecord, 'id' | 'ownerId' | 'createdAtMs'>
+): Promise<string> {
+  const docId = `${safeIdPrefix(uid)}_mm_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const path = `meetingMinutes/${docId}`;
+  try {
+    await setDoc(doc(db, 'meetingMinutes', docId), {
+      ownerId: uid,
+      meetingDate: data.meetingDate,
+      title: data.title.trim().slice(0, 180),
+      fiscalYear: data.fiscalYear.slice(0, 10),
+      chairperson: (data.chairperson || '').trim().slice(0, 120),
+      location: (data.location || '').trim().slice(0, 160),
+      attendees: (data.attendees || '').trim().slice(0, 300),
+      summary: data.summary.trim().slice(0, 2000),
+      resolutions: data.resolutions.slice(0, 15),
+      status: data.status,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateMeetingMinute(
+  minuteId: string,
+  data: Partial<Omit<MeetingMinuteRecord, 'id' | 'ownerId' | 'createdAtMs'>>
+): Promise<void> {
+  const path = `meetingMinutes/${minuteId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (data.meetingDate !== undefined) payload.meetingDate = data.meetingDate;
+    if (data.title !== undefined) payload.title = data.title.trim().slice(0, 180);
+    if (data.fiscalYear !== undefined) payload.fiscalYear = data.fiscalYear.slice(0, 10);
+    if (data.chairperson !== undefined) payload.chairperson = data.chairperson.trim().slice(0, 120);
+    if (data.location !== undefined) payload.location = data.location.trim().slice(0, 160);
+    if (data.attendees !== undefined) payload.attendees = data.attendees.trim().slice(0, 300);
+    if (data.summary !== undefined) payload.summary = data.summary.trim().slice(0, 2000);
+    if (data.resolutions !== undefined) payload.resolutions = data.resolutions.slice(0, 15);
+    if (data.status !== undefined) payload.status = data.status;
+
+    await updateDoc(doc(db, 'meetingMinutes', minuteId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMeetingMinute(minuteId: string): Promise<void> {
+  const path = `meetingMinutes/${minuteId}`;
+  try {
+    await deleteDoc(doc(db, 'meetingMinutes', minuteId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function convertResolutionToActionPlan(
+  uid: string,
+  minute: MeetingMinuteRecord,
+  resolution: MeetingResolutionItem,
+  kpiMeta: { titleTh: string; group?: KpiGroup; currentRate: number; targetPass: number; gapCount: number; direction?: 'higher_better' | 'lower_better'; unitLabel?: string },
+  linkToCalendar: boolean
+): Promise<string> {
+  const { planId } = await createActionPlanWithOptionalEvent(
+    uid,
+    {
+      hospcode: resolution.hospcode || '10812',
+      unitName: resolution.unitName || 'คปสอ. ดอนพุด',
+      kpiCode: resolution.kpiCode || 'dm_screen',
+      kpiTitle: kpiMeta.titleTh,
+      currentRate: kpiMeta.currentRate,
+      targetPass: kpiMeta.targetPass,
+      gapCount: kpiMeta.gapCount,
+      direction: kpiMeta.direction || 'higher_better',
+      unitLabel: kpiMeta.unitLabel || '%',
+      title: resolution.text.trim().slice(0, 180),
+      ownerName: resolution.ownerName || 'ผู้รับผิดชอบงาน NCDs',
+      dueDate: resolution.dueDate,
+      priority: 'high',
+      status: 'open',
+      fiscalYear: minute.fiscalYear,
+      notes: `จากมติที่ประชุม: ${minute.title} (${minute.meetingDate})`.slice(0, 500),
+    },
+    { linkToCalendar, kpiGroup: kpiMeta.group }
+  );
+
+  const nextResolutions = minute.resolutions.map((r) =>
+    r.id === resolution.id ? { ...r, linkedPlanId: planId } : r
+  );
+  await updateMeetingMinute(minute.id, { resolutions: nextResolutions });
+  return planId;
 }
 

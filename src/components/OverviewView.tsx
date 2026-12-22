@@ -12,15 +12,19 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowDownRight, ArrowUpRight, Minus, Search } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, Minus, Search } from 'lucide-react';
 import {
+  analyzeDataQuality,
   computeKpiGapInfo,
   DON_PHUT_UNITS,
   evaluateKpiStatus,
   formatThaiDate,
   formatThaiNumber,
   getStatusLabel,
+  getThaiFiscalQuarter,
   KPI_GROUP_META,
+  THAI_FISCAL_QUARTERS,
+  type FiscalQuarterKey,
   type KpiGroup,
   type KpiStatus,
   type KpiTargetRecord,
@@ -29,10 +33,13 @@ import {
 
 interface Props {
   kpis: KpiTargetRecord[];
+  allKpis?: KpiTargetRecord[];
   snapshots: NcdSnapshotRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   prevSnapshot: NcdSnapshotRecord | null;
-  onNavigateTab: (tab: 'trends' | 'analysis' | 'sync' | 'targets' | 'report' | 'actions') => void;
+  onNavigateTab: (
+    tab: 'trends' | 'analysis' | 'sync' | 'targets' | 'report' | 'actions' | 'quarterly' | 'service_plan'
+  ) => void;
   onSeedBaseline: () => Promise<void>;
   seeding: boolean;
   canEdit?: boolean;
@@ -74,6 +81,7 @@ function formatThaiMonthYear(dateStr: string): string {
 
 export const OverviewView: React.FC<Props> = ({
   kpis,
+  allKpis,
   snapshots,
   latestSnapshot,
   prevSnapshot,
@@ -91,6 +99,19 @@ export const OverviewView: React.FC<Props> = ({
   const [trendMode, setTrendMode] = useState<'monthly' | 'all_snapshots'>('monthly');
   const [activeTrendCodes, setActiveTrendCodes] = useState<string[]>(() =>
     TREND_SERIES_PALETTE.filter((s) => s.defaultOn).map((s) => s.code)
+  );
+  const [qualityExpanded, setQualityExpanded] = useState(false);
+
+  const dataQualityIssues = useMemo(
+    () => analyzeDataQuality(kpis, latestSnapshot, prevSnapshot),
+    [kpis, latestSnapshot, prevSnapshot]
+  );
+  const scopedQualityIssues = useMemo(
+    () =>
+      selectedHospcode === 'all'
+        ? dataQualityIssues
+        : dataQualityIssues.filter((i) => i.hospcode === selectedHospcode),
+    [dataQualityIssues, selectedHospcode]
   );
 
   const activeKpi = useMemo(
@@ -306,6 +327,153 @@ export const OverviewView: React.FC<Props> = ({
     });
   };
 
+  // Quarterly DM & HT New Cases (Incidence) summary computed strictly from real snapshots
+  const incidenceSummary = useMemo(() => {
+    const pool = allKpis && allKpis.length > 0 ? allKpis : kpis;
+    const dmKpi = pool.find((k) => k.code === 'new_dm_incidence') || {
+      code: 'new_dm_incidence',
+      shortLabel: 'DM รายใหม่',
+      hdcTable: 's_dm_incidence',
+      unit: '%',
+      direction: 'lower_better' as const,
+      targetPass: 2.5,
+      targetWarn: 3.5,
+    };
+    const htKpi = pool.find((k) => k.code === 'sp_ht_incidence') || {
+      code: 'sp_ht_incidence',
+      shortLabel: 'HT รายใหม่',
+      hdcTable: 's_ht_incidence',
+      unit: '%',
+      direction: 'lower_better' as const,
+      targetPass: 3.0,
+      targetWarn: 4.5,
+    };
+
+    const currentFy = latestSnapshot?.fiscalYear || '';
+    const currentQuarter: FiscalQuarterKey | null = latestSnapshot
+      ? getThaiFiscalQuarter(latestSnapshot.snapshotDate)
+      : null;
+
+    const getScopedMetric = (snap: NcdSnapshotRecord | null, code: string) => {
+      if (!snap) return null;
+      if (selectedHospcode === 'all') return snap.districtMetrics[code] || null;
+      return snap.unitSummaries.find((u) => u.hospcode === selectedHospcode)?.metrics[code] || null;
+    };
+
+    const fySnapshots = snapshots
+      .filter((s) => !currentFy || s.fiscalYear === currentFy)
+      .sort((a, b) => b.snapshotDate.localeCompare(a.snapshotDate));
+
+    const latestByQuarter: Record<FiscalQuarterKey, NcdSnapshotRecord | null> = {
+      Q1: null,
+      Q2: null,
+      Q3: null,
+      Q4: null,
+    };
+    for (const s of fySnapshots) {
+      const q = getThaiFiscalQuarter(s.snapshotDate);
+      if (!latestByQuarter[q]) latestByQuarter[q] = s;
+    }
+
+    const qOrder: FiscalQuarterKey[] = ['Q1', 'Q2', 'Q3', 'Q4'];
+    const curIdx = currentQuarter ? qOrder.indexOf(currentQuarter) : -1;
+    let prevQuarterSnap: NcdSnapshotRecord | null = null;
+    if (curIdx > 0) {
+      for (let i = curIdx - 1; i >= 0; i -= 1) {
+        if (latestByQuarter[qOrder[i]]) {
+          prevQuarterSnap = latestByQuarter[qOrder[i]];
+          break;
+        }
+      }
+    }
+
+    const buildCard = (
+      key: 'dm' | 'ht',
+      title: string,
+      subtitle: string,
+      kpiMeta: {
+        code: string;
+        hdcTable: string;
+        unit: string;
+        direction: 'higher_better' | 'lower_better';
+        targetPass: number;
+        targetWarn: number;
+      }
+    ) => {
+      const cur = getScopedMetric(latestSnapshot, kpiMeta.code);
+      const prevQ = getScopedMetric(prevQuarterSnap, kpiMeta.code);
+      const hasCount = Boolean(cur && (cur.targetPop > 0 || cur.resultCount > 0));
+      const status = cur
+        ? evaluateKpiStatus(cur.rate, kpiMeta.targetPass, kpiMeta.targetWarn, kpiMeta.direction)
+        : null;
+      const qoqRateDelta =
+        cur && prevQ ? Number((cur.rate - prevQ.rate).toFixed(2)) : null;
+      const qoqCaseDelta =
+        hasCount && prevQ && (prevQ.targetPop > 0 || prevQ.resultCount > 0)
+          ? cur!.resultCount - prevQ.resultCount
+          : null;
+      return {
+        key,
+        title,
+        subtitle,
+        code: kpiMeta.code,
+        hdcTable: kpiMeta.hdcTable,
+        targetPass: kpiMeta.targetPass,
+        targetWarn: kpiMeta.targetWarn,
+        unit: kpiMeta.unit,
+        rate: cur?.rate ?? null,
+        resultCount: cur?.resultCount ?? 0,
+        targetPop: cur?.targetPop ?? 0,
+        hasCount,
+        status,
+        qoqRateDelta,
+        qoqCaseDelta,
+      };
+    };
+
+    const quarterRows = THAI_FISCAL_QUARTERS.map((q) => {
+      const snap = latestByQuarter[q.key];
+      const dm = getScopedMetric(snap, dmKpi.code);
+      const ht = getScopedMetric(snap, htKpi.code);
+      return {
+        key: q.key,
+        shortLabel: q.key,
+        monthsLabel: q.monthsLabel,
+        hasSnap: Boolean(snap),
+        snapshotDate: snap?.snapshotDate || '',
+        dmRate: dm?.rate ?? null,
+        dmCases: dm && (dm.targetPop > 0 || dm.resultCount > 0) ? dm.resultCount : null,
+        htRate: ht?.rate ?? null,
+        htCases: ht && (ht.targetPop > 0 || ht.resultCount > 0) ? ht.resultCount : null,
+        isCurrent: q.key === currentQuarter,
+      };
+    });
+
+    const currentQuarterMeta = currentQuarter
+      ? THAI_FISCAL_QUARTERS.find((q) => q.key === currentQuarter) || null
+      : null;
+
+    return {
+      currentFy,
+      currentQuarterMeta,
+      hasPrevQuarter: Boolean(prevQuarterSnap),
+      prevQuarterKey: prevQuarterSnap ? getThaiFiscalQuarter(prevQuarterSnap.snapshotDate) : null,
+      dmCard: buildCard(
+        'dm',
+        'ผู้ป่วยเบาหวานรายใหม่ (DM New Cases)',
+        'อุบัติการณ์ในกลุ่มเสี่ยง DM',
+        dmKpi
+      ),
+      htCard: buildCard(
+        'ht',
+        'ผู้ป่วยความดันโลหิตสูงรายใหม่ (HT New Cases)',
+        'อุบัติการณ์ในกลุ่มเสี่ยง HT (Service Plan)',
+        htKpi
+      ),
+      quarterRows,
+    };
+  }, [allKpis, kpis, latestSnapshot, snapshots, selectedHospcode]);
+
   const filteredKpis = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return kpis.filter((kpi) => {
@@ -363,6 +531,44 @@ export const OverviewView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
+      {/* Data Quality / Missing / Anomaly Alert Strip */}
+      {scopedQualityIssues.length > 0 && (
+        <section className="bg-white border border-[#FDE68A] rounded-xl overflow-hidden">
+          <div className="px-4 py-2.5 bg-[#FFFBEB] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-[#B45309] font-medium">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                ตรวจพบข้อมูลขาดหรือผิดปกติ {scopedQualityIssues.length} รายการ
+                {selectedUnit ? ` (${selectedUnit.shortName})` : ' ในรอบนี้'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setQualityExpanded((v) => !v)}
+              className="text-[#0F766E] font-semibold hover:underline whitespace-nowrap"
+            >
+              {qualityExpanded ? 'ซ่อนรายการ' : 'ตรวจสอบรายละเอียด'}
+            </button>
+          </div>
+          {qualityExpanded && (
+            <div className="p-3 space-y-1.5 max-h-48 overflow-y-auto border-t border-[#FDE68A]">
+              {scopedQualityIssues.slice(0, 20).map((issue) => (
+                <div
+                  key={issue.id}
+                  className={`text-xs px-3 py-1.5 rounded border ${
+                    issue.severity === 'critical'
+                      ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <strong className="font-semibold">{issue.unitName}:</strong> {issue.message}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Contextual summary line + Unit scope selector (zero-pill unboxed metadata) */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
@@ -502,6 +708,195 @@ export const OverviewView: React.FC<Props> = ({
           );
         })}
       </div>
+
+      {/* Quarterly DM & HT New Cases (Incidence) Summary Card */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 lg:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              ผู้ป่วยเบาหวานและความดันโลหิตสูงรายใหม่ (New Cases) ประจำไตรมาส
+              {selectedUnit ? ` · ${selectedUnit.shortName}` : ''}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {incidenceSummary.currentQuarterMeta
+                ? `${incidenceSummary.currentQuarterMeta.key} (${incidenceSummary.currentQuarterMeta.monthsLabel}) · ปีงบประมาณ ${incidenceSummary.currentFy}`
+                : 'ติดตามอัตราอุบัติการณ์ในพื้นที่ คปสอ. ดอนพุด'}
+              {incidenceSummary.hasPrevQuarter && incidenceSummary.prevQuarterKey
+                ? ` · เทียบกับ ${incidenceSummary.prevQuarterKey}`
+                : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('quarterly')}
+            className="text-xs font-medium text-[#0F766E] hover:underline whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            ดูเปรียบเทียบรายไตรมาส Q1–Q4 →
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {[incidenceSummary.dmCard, incidenceSummary.htCard].map((item) => {
+            const isGoodMove = item.qoqRateDelta !== null ? item.qoqRateDelta < 0 : null;
+            return (
+              <div
+                key={item.key}
+                className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3 bg-slate-50/40"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900">{item.title}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {item.subtitle} · ตาราง{' '}
+                      <span className="font-mono">{item.hdcTable}</span> · เป้า ≤{' '}
+                      <span className="font-mono tabular-nums">{item.targetPass}%</span>
+                    </div>
+                  </div>
+                  {item.status ? (
+                    <span
+                      className={`text-xs font-semibold whitespace-nowrap shrink-0 ${STATUS_TEXT_COLOR[item.status]}`}
+                    >
+                      {getStatusLabel(item.status)}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
+                      รอซิงค์
+                    </span>
+                  )}
+                </div>
+
+                {item.rate !== null ? (
+                  <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                    <div>
+                      {item.hasCount ? (
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                            {formatThaiNumber(item.resultCount)}
+                          </span>
+                          <span className="text-xs text-slate-600">
+                            รายใหม่
+                            {item.targetPop > 0
+                              ? ` / กลุ่มเสี่ยง ${formatThaiNumber(item.targetPop)} คน`
+                              : ''}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                            {formatThaiNumber(item.rate, 2)}
+                          </span>
+                          <span className="text-xs text-slate-600">{item.unit}</span>
+                        </div>
+                      )}
+                      <div className="text-[11px] text-slate-500 mt-1">
+                        {item.hasCount ? (
+                          <>
+                            อัตราอุบัติการณ์{' '}
+                            <span className="font-mono font-medium text-slate-800 tabular-nums">
+                              {formatThaiNumber(item.rate, 2)}%
+                            </span>
+                          </>
+                        ) : (
+                          'ยังไม่มีตัวเลขจำนวนรายในรอบนี้ (แสดงอัตราอุบัติการณ์จาก HDC)'
+                        )}
+                      </div>
+                    </div>
+
+                    {item.qoqRateDelta !== null && (
+                      <div
+                        className={`text-right text-xs font-mono tabular-nums ${
+                          isGoodMove
+                            ? 'text-[#15803D]'
+                            : item.qoqRateDelta === 0
+                            ? 'text-slate-500'
+                            : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        <div className="inline-flex items-center gap-0.5 font-medium">
+                          {item.qoqRateDelta > 0 ? (
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          ) : item.qoqRateDelta < 0 ? (
+                            <ArrowDownRight className="w-3.5 h-3.5" />
+                          ) : (
+                            <Minus className="w-3.5 h-3.5" />
+                          )}
+                          {item.qoqRateDelta > 0
+                            ? `+${item.qoqRateDelta.toFixed(2)}%`
+                            : `${item.qoqRateDelta.toFixed(2)}%`}
+                        </div>
+                        {item.qoqCaseDelta !== null && (
+                          <div className="text-[10px] text-slate-500">
+                            ({item.qoqCaseDelta > 0 ? `+${item.qoqCaseDelta}` : item.qoqCaseDelta}{' '}
+                            ราย เทียบ {incidenceSummary.prevQuarterKey})
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 pt-1 text-xs text-slate-500">
+                    <span>ยังไม่มีข้อมูลอัตราอุบัติการณ์ในรอบล่าสุด</span>
+                    {item.key === 'ht' && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab('service_plan')}
+                        className="text-[#0F766E] font-medium hover:underline whitespace-nowrap"
+                      >
+                        ไปหน้า Service Plan →
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Compact Q1–Q4 Thai fiscal quarter incidence strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1 border-t border-slate-100">
+          {incidenceSummary.quarterRows.map((q) => (
+            <div
+              key={q.key}
+              className={`rounded-lg border px-3 py-2 text-xs ${
+                q.isCurrent
+                  ? 'border-[#0F766E] bg-[#F0FDFA]/60'
+                  : 'border-slate-200 bg-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 text-[11px]">
+                <span className={q.isCurrent ? 'font-semibold text-[#0F766E]' : 'font-medium text-slate-700'}>
+                  {q.shortLabel} ({q.monthsLabel})
+                </span>
+                {q.isCurrent && (
+                  <span className="text-[10px] font-medium text-[#0F766E]">ล่าสุด</span>
+                )}
+              </div>
+              <div className="mt-1.5 flex items-center justify-between gap-2 font-mono tabular-nums text-[11px]">
+                <span className="text-slate-600">
+                  DM:{' '}
+                  <strong className="text-slate-900">
+                    {q.dmCases !== null
+                      ? `${formatThaiNumber(q.dmCases)} ราย`
+                      : q.dmRate !== null
+                      ? `${q.dmRate.toFixed(2)}%`
+                      : '-'}
+                  </strong>
+                </span>
+                <span className="text-slate-600">
+                  HT:{' '}
+                  <strong className="text-slate-900">
+                    {q.htCases !== null
+                      ? `${formatThaiNumber(q.htCases)} ราย`
+                      : q.htRate !== null
+                      ? `${q.htRate.toFixed(2)}%`
+                      : '-'}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Unit comparison chart */}
       <div className="bg-white border border-slate-200 rounded-xl p-6">

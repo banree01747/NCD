@@ -250,6 +250,36 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MeetingMinute": {
+      "title": "MeetingMinute",
+      "description": "Don Phut executive meeting minutes and actionable resolutions convertible into Action Plans.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "meetingDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "fiscalYear": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "chairperson": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 160 },
+        "attendees": { "type": "string", "maxLength": 300 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "resolutions": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "approved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "meetingDate",
+        "title",
+        "fiscalYear",
+        "summary",
+        "resolutions",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -284,6 +314,10 @@
     "/actionPlans/{planId}": {
       "schema": { "$ref": "#/entities/ActionPlan" },
       "description": "Unit-level remediation plans linked to below-target KPIs and calendar events (admin write, verified team read-only)."
+    },
+    "/meetingMinutes/{minuteId}": {
+      "schema": { "$ref": "#/entities/MeetingMinute" },
+      "description": "Executive meeting minutes and resolutions convertible to Action Plans (admin write, verified team read-only)."
     }
   }
 }
