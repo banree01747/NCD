@@ -8,6 +8,7 @@ import {
   formatThaiDate,
   formatThaiNumber,
   getStatusLabel,
+  isServicePlanGroup,
   KPI_GROUP_META,
   type AppSettingRecord,
   type KpiTargetRecord,
@@ -37,6 +38,15 @@ export const ReportPrintView: React.FC<Props> = ({
   const [selectedTambon, setSelectedTambon] = useState<string>('ดอนพุด');
   const [selectedHospcode, setSelectedHospcode] = useState<string>(
     DON_PHUT_UNITS[0]?.hospcode || '10812'
+  );
+
+  const coreKpis = useMemo(
+    () => kpis.filter((k) => !isServicePlanGroup(k.group)),
+    [kpis]
+  );
+  const servicePlanKpis = useMemo(
+    () => kpis.filter((k) => isServicePlanGroup(k.group)),
+    [kpis]
   );
 
   const tambons = useMemo(
@@ -317,7 +327,7 @@ export const ReportPrintView: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {kpis.map((kpi) => {
+              {coreKpis.map((kpi) => {
                 const cur = scopedMetrics[kpi.code];
                 const dist = latestSnapshot.districtMetrics[kpi.code];
                 const prev = prevScopedMetrics?.[kpi.code];
@@ -388,7 +398,7 @@ export const ReportPrintView: React.FC<Props> = ({
                 <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
                   <th className="py-1.5 px-2 border-r border-slate-300">หน่วยบริการ</th>
                   <th className="py-1.5 px-2 border-r border-slate-300">ตำบล</th>
-                  {kpis.slice(0, 6).map((k) => (
+                  {coreKpis.slice(0, 6).map((k) => (
                     <th key={k.code} className="py-1.5 px-1.5 border-r border-slate-300 text-right">
                       {k.shortLabel}
                     </th>
@@ -406,7 +416,7 @@ export const ReportPrintView: React.FC<Props> = ({
                       <td className="py-1.5 px-2 border-r border-slate-200 text-slate-600 whitespace-nowrap">
                         {u.tambon}
                       </td>
-                      {kpis.slice(0, 6).map((k) => {
+                      {coreKpis.slice(0, 6).map((k) => {
                         const m = u.metrics[k.code];
                         const st = m
                           ? evaluateKpiStatus(m.rate, k.targetPass, k.targetWarn, k.direction)
@@ -433,6 +443,123 @@ export const ReportPrintView: React.FC<Props> = ({
             </table>
           </div>
         </section>
+
+        {/* Service Plan Appendix */}
+        {servicePlanKpis.length > 0 && (
+          <section className="print-break-inside-avoid space-y-3 pt-4 border-t border-slate-200">
+            <h2 className="text-sm font-semibold text-slate-900">
+              ภาคผนวก: ข้อมูลตอบสนอง Service Plan 4 สาขา (อ้างอิง HDC Open Data จริง)
+            </h2>
+            <table className="w-full text-left border-collapse text-xs border border-slate-300">
+              <thead>
+                <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
+                  <th className="py-2 px-2.5 border-r border-slate-300">ตัวชี้วัด Service Plan</th>
+                  <th className="py-2 px-2 border-r border-slate-300 text-right">เป้าหมาย</th>
+                  <th className="py-2 px-2 border-r border-slate-300 text-right">ผลงาน</th>
+                  <th className="py-2 px-2 border-r border-slate-300 text-right">ร้อยละ/ค่า</th>
+                  <th className="py-2 px-2 border-r border-slate-300 text-right">เกณฑ์เป้า</th>
+                  <th className="py-2 px-2 border-r border-slate-300 text-right whitespace-nowrap">
+                    ต้องทำเพิ่ม
+                  </th>
+                  <th className="py-2 px-2 text-center">สถานะ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {servicePlanKpis.map((kpi) => {
+                  const cur = scopedMetrics[kpi.code];
+                  const gap = computeKpiGapInfo(cur, kpi);
+                  const status = gap?.status ?? null;
+                  return (
+                    <tr key={kpi.code}>
+                      <td className="py-1.5 px-2.5 border-r border-slate-200">
+                        <div className="font-medium text-slate-900">{kpi.titleTh}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {KPI_GROUP_META[kpi.group].shortLabel} · {kpi.hdcTable}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums">
+                        {cur && cur.targetPop > 0 ? formatThaiNumber(cur.targetPop) : '-'}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums">
+                        {cur && cur.targetPop > 0 ? formatThaiNumber(cur.resultCount) : '-'}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                        {cur ? `${cur.rate.toFixed(2)} ${kpi.unit}` : '-'}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums whitespace-nowrap">
+                        {kpi.direction === 'higher_better' ? '≥' : '≤'} {kpi.targetPass}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums whitespace-nowrap">
+                        {gap ? gap.label : '-'}
+                      </td>
+                      <td
+                        className={`py-1.5 px-2 text-center font-medium whitespace-nowrap ${
+                          status === 'pass'
+                            ? 'text-[#15803D]'
+                            : status === 'warn'
+                            ? 'text-[#B45309]'
+                            : status === 'below'
+                            ? 'text-[#B91C1C]'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {status ? getStatusLabel(status) : 'รอซิงค์'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            {scopedUnits.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[11px] border border-slate-300">
+                  <thead>
+                    <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
+                      <th className="py-1.5 px-2 border-r border-slate-300">หน่วยบริการ (Service Plan)</th>
+                      {servicePlanKpis.map((k) => (
+                        <th key={k.code} className="py-1.5 px-1.5 border-r border-slate-300 text-right">
+                          {k.shortLabel}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {scopedUnits.map((u) => (
+                      <tr key={u.hospcode}>
+                        <td className="py-1.5 px-2 border-r border-slate-200 font-medium text-slate-900 whitespace-nowrap">
+                          {u.name}
+                        </td>
+                        {servicePlanKpis.map((k) => {
+                          const m = u.metrics[k.code];
+                          const st = m
+                            ? evaluateKpiStatus(m.rate, k.targetPass, k.targetWarn, k.direction)
+                            : null;
+                          return (
+                            <td
+                              key={k.code}
+                              className={`py-1.5 px-1.5 border-r border-slate-200 text-right font-mono tabular-nums ${
+                                st === 'below'
+                                  ? 'text-[#B91C1C] font-semibold'
+                                  : st === 'warn'
+                                  ? 'text-[#B45309]'
+                                  : st === 'pass'
+                                  ? 'text-slate-800'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              {m ? m.rate.toFixed(1) : '-'}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Formal Signature Footer */}
         <div className="print-break-inside-avoid pt-8 flex flex-col sm:flex-row justify-between gap-8 text-xs text-slate-700">

@@ -5,6 +5,7 @@ import { saveAppSettings, updateKpiTarget } from '../lib/firestore-service';
 import {
   evaluateKpiStatus,
   getStatusLabel,
+  isServicePlanGroup,
   KPI_GROUP_META,
   type AppSettingRecord,
   type KpiDirection,
@@ -53,6 +54,7 @@ export const TargetsTelegramView: React.FC<Props> = ({
 }) => {
   const [drafts, setDrafts] = useState<Record<string, DraftTarget>>({});
   const [savingKpiId, setSavingKpiId] = useState<string | null>(null);
+  const [kpiScope, setKpiScope] = useState<'all' | 'core' | 'service_plan'>('all');
 
   const [telegramEnabled, setTelegramEnabled] = useState(Boolean(settings?.telegramEnabled));
   const [telegramChatId, setTelegramChatId] = useState(settings?.telegramChatId || '');
@@ -354,13 +356,37 @@ export const TargetsTelegramView: React.FC<Props> = ({
 
       {/* Customizable KPI Threshold & Custom Endpoint Editor */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200">
-          <h3 className="text-base font-semibold text-slate-900">
-            กำหนดเกณฑ์เป้าหมายและลิงก์ HDC รายตัวชี้วัด (10 KPI มาตรฐาน)
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            สามารถระบุลิงก์ API ระดับจังหวัด/เขต (<span className="font-mono">https://*.moph.go.th/...</span>) แยกเฉพาะตัวชี้วัด โดยเฉพาะ 3 ตารางที่ไม่มีบน Open Data กลาง
-          </p>
+        <div className="p-5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              กำหนดเกณฑ์เป้าหมายและลิงก์ HDC รายตัวชี้วัด ({kpis.length} ตัวชี้วัด)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              สามารถระบุลิงก์ API ระดับจังหวัด/เขต (<span className="font-mono">https://*.moph.go.th/...</span>) แยกเฉพาะตัวชี้วัด ทั้งงาน NCDs มาตรฐานและ Service Plan
+            </p>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+            {(
+              [
+                { id: 'all', label: 'ทั้งหมด' },
+                { id: 'core', label: 'NCDs หลัก' },
+                { id: 'service_plan', label: 'Service Plan' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setKpiScope(opt.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  kpiScope === opt.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -377,7 +403,13 @@ export const TargetsTelegramView: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {kpis.map((kpi) => {
+              {kpis
+                .filter((kpi) => {
+                  if (kpiScope === 'core') return !isServicePlanGroup(kpi.group);
+                  if (kpiScope === 'service_plan') return isServicePlanGroup(kpi.group);
+                  return true;
+                })
+                .map((kpi) => {
                 const draft = drafts[kpi.id];
                 const cur = latestSnapshot?.districtMetrics[kpi.code];
                 const isSupplemental = MISSING_CENTRAL_TABLES.has(kpi.code);

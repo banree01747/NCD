@@ -24,7 +24,7 @@
         "code": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "titleTh": { "type": "string", "minLength": 1, "maxLength": 200 },
         "shortLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "group": { "type": "string", "enum": ["screening", "control", "cvd_ckd", "incidence_mortality"] },
+        "group": { "type": "string", "enum": ["screening", "control", "cvd_ckd", "incidence_mortality", "sp_ncd", "sp_ckd", "sp_cvd", "sp_cancer_mental"] },
         "hdcTable": { "type": "string", "maxLength": 80 },
         "unit": { "type": "string", "maxLength": 40 },
         "direction": { "type": "string", "enum": ["higher_better", "lower_better"] },

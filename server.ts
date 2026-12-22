@@ -68,6 +68,25 @@ const DEFAULT_HDC_TABLES: Array<{ kpiCode: string; table: string; label: string 
   { kpiCode: 'ncd_mortality', table: 's_ncd_death', label: 'อัตราการเสียชีวิตจาก NCDs' },
 ];
 
+// Verified live Service Plan tables on https://opendata.moph.go.th/api/report_data
+const SERVICE_PLAN_NEW_TABLES: Array<{ kpiCode: string; table: string; label: string }> = [
+  { kpiCode: 'sp_dm_foot', table: 's_dm_foot', label: 'ผู้ป่วยเบาหวานได้รับการตรวจเท้า' },
+  { kpiCode: 'sp_ht_incidence', table: 's_ht_incidence', label: 'ผู้ป่วยความดันโลหิตสูงรายใหม่' },
+  { kpiCode: 'sp_dm_ckd', table: 's_dm_ckd', label: 'ผู้ป่วยเบาหวานคัดกรองภาวะไตเสื่อม' },
+  { kpiCode: 'sp_ckd_stage34', table: 's_kpi_ckd_screen', label: 'สัดส่วนผู้ป่วย CKD Stage 3-4' },
+  { kpiCode: 'sp_cvd_high_risk', table: 's_cvd_risk_score', label: 'ความเสี่ยง CVD ระดับสูง (≥20%)' },
+  { kpiCode: 'sp_breast_screen', table: 's_breast_screen', label: 'คัดกรองมะเร็งเต้านมด้วยตนเอง (30-70 ปี)' },
+  { kpiCode: 'sp_colon_screen', table: 's_colon_screen', label: 'คัดกรองมะเร็งลำไส้ใหญ่ FIT Test (50-70 ปี)' },
+  { kpiCode: 'sp_alcohol_care', table: 's_alcohol', label: 'ติดตาม/บำบัดผู้มีปัญหาการดื่มสุรา' },
+];
+
+const ALL_LIVE_HDC_TABLES: Array<{ kpiCode: string; table: string; label: string }> = [
+  ...DEFAULT_HDC_TABLES.filter(
+    (t) => !['dm_suspected_fu', 'ht_suspected_fu', 'ncd_mortality'].includes(t.kpiCode)
+  ),
+  ...SERVICE_PLAN_NEW_TABLES,
+];
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // SSRF Guard: Strictly allow HTTPS requests to official *.moph.go.th domains only
@@ -148,11 +167,47 @@ function toFiniteNumber(val: unknown): number | null {
   return null;
 }
 
-function extractRowNumbers(row: Record<string, unknown>): {
+function extractRowNumbers(
+  row: Record<string, unknown>,
+  kpiCode?: string
+): {
   target: number | null;
   result: number | null;
   directRate: number | null;
 } {
+  if (kpiCode === 'sp_colon_screen') {
+    const target = toFiniteNumber(row.target);
+    const result =
+      (toFiniteNumber(row.fitposq1) ?? 0) +
+      (toFiniteNumber(row.fitposq2) ?? 0) +
+      (toFiniteNumber(row.fitposq3) ?? 0) +
+      (toFiniteNumber(row.fitposq4) ?? 0) +
+      (toFiniteNumber(row.fitnegq1) ?? 0) +
+      (toFiniteNumber(row.fitnegq2) ?? 0) +
+      (toFiniteNumber(row.fitnegq3) ?? 0) +
+      (toFiniteNumber(row.fitnegq4) ?? 0);
+    return { target, result, directRate: null };
+  }
+
+  if (kpiCode === 'sp_cvd_high_risk') {
+    const target = toFiniteNumber(row.total);
+    const result =
+      (toFiniteNumber(row.result3) ?? 0) +
+      (toFiniteNumber(row.result4) ?? 0) +
+      (toFiniteNumber(row.result5) ?? 0);
+    return { target, result, directRate: null };
+  }
+
+  if (kpiCode === 'sp_ckd_stage34') {
+    const screened = toFiniteNumber(row.result);
+    const stage34 = (toFiniteNumber(row.result3) ?? 0) + (toFiniteNumber(row.result4) ?? 0);
+    return {
+      target: screened !== null && screened > 0 ? screened : null,
+      result: screened !== null && screened > 0 ? stage34 : null,
+      directRate: null,
+    };
+  }
+
   const primaryTarget =
     toFiniteNumber(row.target) ??
     toFiniteNumber(row.target_pop) ??
@@ -189,7 +244,8 @@ function extractRowNumbers(row: Record<string, unknown>): {
 
 function aggregateRowsForDistrict(
   rows: Array<Record<string, unknown>>,
-  amphurCode: string
+  amphurCode: string,
+  kpiCode?: string
 ): {
   targetPop: number;
   resultCount: number;
@@ -213,7 +269,7 @@ function aggregateRowsForDistrict(
   const unitBuckets = new Map<string, { target: number; result: number; rates: number[] }>();
 
   for (const row of filtered) {
-    const { target, result, directRate } = extractRowNumbers(row);
+    const { target, result, directRate } = extractRowNumbers(row, kpiCode);
     const hosp = String(row.hospcode ?? row.hcode ?? row.hosp_code ?? '').trim();
 
     if (hosp && !unitBuckets.has(hosp)) {
@@ -283,6 +339,7 @@ interface HdcSyncParams {
   fiscalYear: string;
   customEndpoints?: Record<string, string>;
   kpiTables?: Record<string, string>;
+  tablesList?: Array<{ kpiCode: string; table: string; label: string }>;
 }
 
 async function fetchHdcReport(
@@ -327,14 +384,16 @@ async function fetchHdcReport(
   };
 
   let resp = await attempt();
-  if (resp.status === 429) {
-    await sleep(2600);
+  const ctype = resp.headers.get('content-type') || '';
+  if (resp.status === 429 || resp.status === 403 || (resp.ok && !ctype.includes('json'))) {
+    await sleep(3200);
     resp = await attempt();
   }
   return resp;
 }
 
 async function runHdcSync(params: HdcSyncParams) {
+  const targetTables = params.tablesList || DEFAULT_HDC_TABLES;
   const cleanBase = params.baseUrl.replace(/\/+$/, '');
   const baseCheck = validateMophUrl(cleanBase);
   if (!baseCheck) {
@@ -360,11 +419,13 @@ async function runHdcSync(params: HdcSyncParams) {
     matchedRows: number;
   }> = [];
 
+  const rowCache = new Map<string, Array<Record<string, unknown>>>();
   let successCount = 0;
   let totalMatchedRows = 0;
+  let networkCallCount = 0;
 
-  for (let i = 0; i < DEFAULT_HDC_TABLES.length; i++) {
-    const item = DEFAULT_HDC_TABLES[i];
+  for (let i = 0; i < targetTables.length; i++) {
+    const item = targetTables[i];
     const requestedTable = params.kpiTables?.[item.kpiCode]?.trim() || item.table;
     const effectiveTable = LEGACY_TABLE_ALIASES[requestedTable] || requestedTable;
     const overrideUrl = params.customEndpoints?.[item.kpiCode]?.trim();
@@ -388,102 +449,111 @@ async function runHdcSync(params: HdcSyncParams) {
       continue;
     }
 
-    // Polite throttling for opendata.moph.go.th Cloudflare rate limits
-    if (i > 0 && usePostReportData) {
-      await sleep(1150);
+    const cacheKey = `${validated.toString()}::${effectiveTable}`;
+    let rows: Array<Record<string, unknown>> | null = rowCache.get(cacheKey) ?? null;
+
+    if (!rows) {
+      // Polite throttling for opendata.moph.go.th Cloudflare rate limits
+      if (networkCallCount > 0 && usePostReportData) {
+        await sleep(1350);
+      }
+      networkCallCount += 1;
+
+      try {
+        const resp = await fetchHdcReport(validated, usePostReportData, {
+          tableName: effectiveTable,
+          year: params.fiscalYear,
+          province: params.changwatCode,
+        });
+
+        if (!resp.ok) {
+          const errBody = await resp.text().catch(() => '');
+          let detailMsg = `HTTP ${resp.status} จากเซิร์ฟเวอร์ต้นทาง`;
+          try {
+            const errJson = JSON.parse(errBody) as { message?: string };
+            if (errJson.message) detailMsg = `${errJson.message} (HTTP ${resp.status})`;
+          } catch {
+            if (resp.status === 429) detailMsg = 'ต้นทางจำกัดความถี่ชั่วคราว (HTTP 429)';
+          }
+          tableReports.push({
+            kpiCode: item.kpiCode,
+            table: effectiveTable,
+            url: validated.toString(),
+            ok: false,
+            detail: detailMsg,
+            matchedRows: 0,
+          });
+          continue;
+        }
+
+        const contentType = resp.headers.get('content-type') || '';
+        if (!contentType.includes('json')) {
+          tableReports.push({
+            kpiCode: item.kpiCode,
+            table: effectiveTable,
+            url: validated.toString(),
+            ok: false,
+            detail: 'รูปแบบตอบกลับไม่ใช่ JSON (อาจถูกจำกัดความถี่ชั่วคราวหรือปิดปรับปรุง)',
+            matchedRows: 0,
+          });
+          continue;
+        }
+
+        const json = (await resp.json()) as unknown;
+        rows = extractRows(json);
+        rowCache.set(cacheKey, rows);
+      } catch (err) {
+        const isTimeout = err instanceof Error && err.name === 'AbortError';
+        tableReports.push({
+          kpiCode: item.kpiCode,
+          table: effectiveTable,
+          url: validated.toString(),
+          ok: false,
+          detail: isTimeout ? 'หมดเวลาเชื่อมต่อ (Timeout 12 วินาที)' : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ HDC ต้นทางได้',
+          matchedRows: 0,
+        });
+        continue;
+      }
     }
 
-    try {
-      const resp = await fetchHdcReport(validated, usePostReportData, {
-        tableName: effectiveTable,
-        year: params.fiscalYear,
-        province: params.changwatCode,
-      });
+    const agg = aggregateRowsForDistrict(rows, params.amphurCode, item.kpiCode);
 
-      if (!resp.ok) {
-        const errBody = await resp.text().catch(() => '');
-        let detailMsg = `HTTP ${resp.status} จากเซิร์ฟเวอร์ต้นทาง`;
-        try {
-          const errJson = JSON.parse(errBody) as { message?: string };
-          if (errJson.message) detailMsg = `${errJson.message} (HTTP ${resp.status})`;
-        } catch {
-          if (resp.status === 429) detailMsg = 'ต้นทางจำกัดความถี่ชั่วคราว (HTTP 429)';
-        }
-        tableReports.push({
-          kpiCode: item.kpiCode,
-          table: effectiveTable,
-          url: validated.toString(),
-          ok: false,
-          detail: detailMsg,
-          matchedRows: 0,
-        });
-        continue;
-      }
-
-      const contentType = resp.headers.get('content-type') || '';
-      if (!contentType.includes('json')) {
-        tableReports.push({
-          kpiCode: item.kpiCode,
-          table: effectiveTable,
-          url: validated.toString(),
-          ok: false,
-          detail: 'รูปแบบตอบกลับไม่ใช่ JSON (อาจเป็นหน้า HTML หรือปิดปรับปรุง)',
-          matchedRows: 0,
-        });
-        continue;
-      }
-
-      const json = (await resp.json()) as unknown;
-      const rows = extractRows(json);
-      const agg = aggregateRowsForDistrict(rows, params.amphurCode);
-
-      if (!agg) {
-        tableReports.push({
-          kpiCode: item.kpiCode,
-          table: effectiveTable,
-          url: validated.toString(),
-          ok: false,
-          detail: `ดึง JSON ได้ ${rows.length} แถว แต่ไม่พบข้อมูลรหัสอำเภอ ${params.amphurCode}`,
-          matchedRows: 0,
-        });
-        continue;
-      }
-
-      successCount += 1;
-      totalMatchedRows += agg.matchedRows;
-      parsedMetrics[item.kpiCode] = {
-        targetPop: agg.targetPop,
-        resultCount: agg.resultCount,
-        rate: agg.rate,
-      };
-      for (const [hosp, metric] of Object.entries(agg.unitBreakdown)) {
-        if (!unitMetrics[hosp]) unitMetrics[hosp] = {};
-        unitMetrics[hosp][item.kpiCode] = metric;
-      }
-
-      tableReports.push({
-        kpiCode: item.kpiCode,
-        table: effectiveTable,
-        url: validated.toString(),
-        ok: true,
-        detail: `พบ ${agg.matchedRows} แถว · ${Object.keys(agg.unitBreakdown).length} หน่วยบริการ (อัตรา ${agg.rate}%)`,
-        matchedRows: agg.matchedRows,
-      });
-    } catch (err) {
-      const isTimeout = err instanceof Error && err.name === 'AbortError';
+    if (!agg) {
       tableReports.push({
         kpiCode: item.kpiCode,
         table: effectiveTable,
         url: validated.toString(),
         ok: false,
-        detail: isTimeout ? 'หมดเวลาเชื่อมต่อ (Timeout 12 วินาที)' : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ HDC ต้นทางได้',
+        detail: `ดึง JSON ได้ ${rows.length} แถว แต่ไม่พบข้อมูลรหัสอำเภอ ${params.amphurCode}`,
         matchedRows: 0,
       });
+      continue;
     }
+
+    successCount += 1;
+    totalMatchedRows += agg.matchedRows;
+    parsedMetrics[item.kpiCode] = {
+      targetPop: agg.targetPop,
+      resultCount: agg.resultCount,
+      rate: agg.rate,
+    };
+    for (const [hosp, metric] of Object.entries(agg.unitBreakdown)) {
+      if (!unitMetrics[hosp]) unitMetrics[hosp] = {};
+      unitMetrics[hosp][item.kpiCode] = metric;
+    }
+
+    tableReports.push({
+      kpiCode: item.kpiCode,
+      table: effectiveTable,
+      url: validated.toString(),
+      ok: true,
+      detail: `พบ ${agg.matchedRows} แถว · ${Object.keys(agg.unitBreakdown).length} หน่วยบริการ (อัตรา ${agg.rate}%)`,
+      matchedRows: agg.matchedRows,
+    });
   }
 
   const status: 'success' | 'partial' | 'failed' =
-    successCount === DEFAULT_HDC_TABLES.length
+    successCount === targetTables.length
       ? 'success'
       : successCount > 0
       ? 'partial'
@@ -493,12 +563,12 @@ async function runHdcSync(params: HdcSyncParams) {
     status === 'success'
       ? `ซิงค์ข้อมูลจาก HDC Open Data สำเร็จครบทั้ง ${successCount} ตัวชี้วัด (${totalMatchedRows} แถว)`
       : status === 'partial'
-      ? `ซิงค์สำเร็จจาก HDC Open Data ${successCount}/${DEFAULT_HDC_TABLES.length} ตัวชี้วัด (${totalMatchedRows} แถว) — อีก ${DEFAULT_HDC_TABLES.length - successCount} ตารางไม่มีบน Open Data กลาง สามารถเสริมด้วยไฟล์ CSV ได้`
-      : `ไม่สามารถดึงข้อมูลจาก HDC Open Data ได้ (${DEFAULT_HDC_TABLES.length} ตารางไม่ตอบสนอง) กรุณาตรวจสอบ Endpoint ของจังหวัด/เขต หรือใช้การนำเข้าไฟล์ CSV/JSON สำรอง`;
+      ? `ซิงค์สำเร็จจาก HDC Open Data ${successCount}/${targetTables.length} ตัวชี้วัด (${totalMatchedRows} แถว) — อีก ${targetTables.length - successCount} ตารางไม่มีบน Open Data กลาง สามารถเสริมด้วยไฟล์ CSV ได้`
+      : `ไม่สามารถดึงข้อมูลจาก HDC Open Data ได้ (${targetTables.length} ตารางไม่ตอบสนอง) กรุณาตรวจสอบ Endpoint ของจังหวัด/เขต หรือใช้การนำเข้าไฟล์ CSV/JSON สำรอง`;
 
   return {
     status,
-    tablesChecked: DEFAULT_HDC_TABLES.length,
+    tablesChecked: targetTables.length,
     recordsUpdated: totalMatchedRows,
     parsedMetrics,
     unitMetrics,
@@ -663,6 +733,7 @@ const HdcSyncSchema = z.object({
   fiscalYear: z.string().min(4).max(10).default('2569'),
   customEndpoints: z.record(z.string(), z.string().max(300)).optional(),
   kpiTables: z.record(z.string(), z.string().max(80)).optional(),
+  mode: z.enum(['sp_only', 'all_live']).optional(),
 });
 
 const TelegramSendSchema = z.object({
@@ -703,7 +774,7 @@ const AiAnalyzeSchema = z.object({
       })
     )
     .min(1)
-    .max(20),
+    .max(30),
   unitHighlights: z
     .array(
       z.object({
@@ -808,6 +879,22 @@ async function startServer() {
       return;
     }
     const result = await runHdcSync(parsed.data);
+    res.json(result);
+  });
+
+  // Service Plan verified live HDC Open Data sync
+  app.post('/api/hdc/service-plan-sync', requireAuth, async (req, res) => {
+    const parsed = HdcSyncSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'ค่าพารามิเตอร์ HDC Open Data ไม่ถูกต้อง' });
+      return;
+    }
+    const tablesList =
+      parsed.data.mode === 'all_live' ? ALL_LIVE_HDC_TABLES : SERVICE_PLAN_NEW_TABLES;
+    const result = await runHdcSync({
+      ...parsed.data,
+      tablesList,
+    });
     res.json(result);
   });
 

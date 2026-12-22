@@ -1,7 +1,13 @@
-export type KpiGroup = 'screening' | 'control' | 'cvd_ckd' | 'incidence_mortality';
+export type CoreKpiGroup = 'screening' | 'control' | 'cvd_ckd' | 'incidence_mortality';
+export type ServicePlanGroup = 'sp_ncd' | 'sp_ckd' | 'sp_cvd' | 'sp_cancer_mental';
+export type KpiGroup = CoreKpiGroup | ServicePlanGroup;
 export type KpiDirection = 'higher_better' | 'lower_better';
 export type KpiStatus = 'pass' | 'warn' | 'below';
 export type SnapshotSource = 'hdc_api' | 'csv_import' | 'json_import' | 'baseline_seed';
+
+export function isServicePlanGroup(group: KpiGroup): group is ServicePlanGroup {
+  return group.startsWith('sp_');
+}
 
 export interface HealthUnit {
   hospcode: string;
@@ -42,7 +48,64 @@ export const KPI_GROUP_META: Record<KpiGroup, { label: string; shortLabel: strin
     shortLabel: 'รายใหม่ & เสียชีวิต',
     description: 'เฝ้าระวังอุบัติการณ์ผู้ป่วยเบาหวานรายใหม่และอัตราการเสียชีวิตจากโรคไม่ติดต่อเรื้อรัง',
   },
+  sp_ncd: {
+    label: 'สาขา NCDs และ NCD Clinic Plus',
+    shortLabel: 'NCD Clinic Plus',
+    description: 'การคัดกรอง DM/HT การควบคุม HbA1c/BP การตรวจเท้าเบาหวาน และอุบัติการณ์ HT รายใหม่',
+  },
+  sp_ckd: {
+    label: 'สาขาโรคไตเรื้อรัง (CKD)',
+    shortLabel: 'โรคไตเรื้อรัง CKD',
+    description: 'การคัดกรองภาวะแทรกซ้อนทางไตในผู้ป่วย DM/HT และการติดตามสัดส่วน CKD Stage 3-4',
+  },
+  sp_cvd: {
+    label: 'สาขาโรคหัวใจและหลอดเลือด (CVD)',
+    shortLabel: 'หัวใจ & หลอดเลือด CVD',
+    description: 'การประเมินโอกาสเสี่ยง Thai CV Risk และการเฝ้าระวังกลุ่มเสี่ยงสูง (≥ 20%)',
+  },
+  sp_cancer_mental: {
+    label: 'สาขามะเร็งและสุรา/สุขภาพจิต',
+    shortLabel: 'มะเร็ง & สุรา/จิตเวช',
+    description: 'การคัดกรองมะเร็งเต้านม มะเร็งลำไส้ใหญ่ (FIT Test) และการติดตามผู้มีปัญหาการดื่มสุรา',
+  },
 };
+
+export const SERVICE_PLAN_BRANCHES: Array<{
+  id: ServicePlanGroup;
+  titleTh: string;
+  shortLabel: string;
+  subtitleTh: string;
+  linkedCoreCodes: string[];
+}> = [
+  {
+    id: 'sp_ncd',
+    titleTh: 'สาขา NCDs และ NCD Clinic Plus',
+    shortLabel: 'NCD Clinic Plus',
+    subtitleTh: 'DM/HT คัดกรอง · คุม HbA1c/BP · ตรวจเท้าเบาหวาน · HT รายใหม่',
+    linkedCoreCodes: ['dm_screen', 'ht_screen', 'dm_hba1c_ctrl', 'ht_bp_ctrl', 'new_dm_incidence'],
+  },
+  {
+    id: 'sp_ckd',
+    titleTh: 'สาขาโรคไตเรื้อรัง (CKD)',
+    shortLabel: 'โรคไตเรื้อรัง CKD',
+    subtitleTh: 'คัดกรองไต DM/HT · คัดกรองไตในผู้ป่วย DM · สัดส่วน CKD Stage 3-4',
+    linkedCoreCodes: ['ckd_screen'],
+  },
+  {
+    id: 'sp_cvd',
+    titleTh: 'สาขาโรคหัวใจและหลอดเลือด (CVD)',
+    shortLabel: 'หัวใจ & หลอดเลือด CVD',
+    subtitleTh: 'ประเมินโอกาสเสี่ยง CVD · สัดส่วนกลุ่มเสี่ยงสูง Thai CV Risk ≥ 20%',
+    linkedCoreCodes: ['cvd_risk_screen'],
+  },
+  {
+    id: 'sp_cancer_mental',
+    titleTh: 'สาขามะเร็ง & สุรา/สุขภาพจิต',
+    shortLabel: 'มะเร็ง & สุรา/จิตเวช',
+    subtitleTh: 'คัดกรองมะเร็งเต้านม · FIT Test ลำไส้ใหญ่ · ติดตามผู้มีปัญหาการดื่มสุรา',
+    linkedCoreCodes: [],
+  },
+];
 
 export interface KpiTargetRecord {
   id: string;
@@ -275,6 +338,114 @@ export const DEFAULT_KPI_DEFINITIONS: Array<Omit<KpiTargetRecord, 'id' | 'ownerI
     targetWarn: 115,
     descriptionTh: 'อัตราการเสียชีวิตก่อนวัยอันควรจากโรค NCDs สำคัญ (ต่ำกว่ายิ่งดี)',
     displayOrder: 10,
+  },
+];
+
+// Verified live Service Plan KPIs mapped strictly to existing tables on opendata.moph.go.th
+export const DEFAULT_SERVICE_PLAN_KPI_DEFINITIONS: Array<Omit<KpiTargetRecord, 'id' | 'ownerId'>> = [
+  {
+    code: 'sp_dm_foot',
+    titleTh: 'ผู้ป่วยเบาหวานได้รับการตรวจเท้าประจำปี',
+    shortLabel: 'ตรวจเท้า DM',
+    group: 'sp_ncd',
+    hdcTable: 's_dm_foot',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 80,
+    targetWarn: 65,
+    descriptionTh: 'ร้อยละผู้ป่วยเบาหวานที่ได้รับการตรวจประเมินเท้าเพื่อป้องกันแผลเรื้อรังและภาวะแทรกซ้อน',
+    displayOrder: 11,
+  },
+  {
+    code: 'sp_ht_incidence',
+    titleTh: 'อัตราผู้ป่วยความดันโลหิตสูงรายใหม่ต่อกลุ่มเสี่ยง',
+    shortLabel: 'HT รายใหม่',
+    group: 'sp_ncd',
+    hdcTable: 's_ht_incidence',
+    unit: '%',
+    direction: 'lower_better',
+    targetPass: 3.0,
+    targetWarn: 4.5,
+    descriptionTh: 'อุบัติการณ์ผู้ป่วยความดันโลหิตสูงรายใหม่ในปีงบประมาณ (ต่ำกว่ายิ่งดี)',
+    displayOrder: 12,
+  },
+  {
+    code: 'sp_dm_ckd',
+    titleTh: 'ผู้ป่วยเบาหวานได้รับการตรวจคัดกรองภาวะไตเสื่อม (DM-CKD)',
+    shortLabel: 'คัดกรองไต DM',
+    group: 'sp_ckd',
+    hdcTable: 's_dm_ckd',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 85,
+    targetWarn: 75,
+    descriptionTh: 'ร้อยละผู้ป่วยเบาหวานที่ได้รับการตรวจประเมินภาวะแทรกซ้อนทางไตและโปรตีนรั่วในปัสสาวะ',
+    displayOrder: 13,
+  },
+  {
+    code: 'sp_ckd_stage34',
+    titleTh: 'สัดส่วนผู้ป่วย CKD Stage 3–4 ในกลุ่มผู้ป่วย DM/HT ที่คัดกรอง',
+    shortLabel: 'CKD Stage 3-4',
+    group: 'sp_ckd',
+    hdcTable: 's_kpi_ckd_screen',
+    unit: '%',
+    direction: 'lower_better',
+    targetPass: 15,
+    targetWarn: 25,
+    descriptionTh: 'สัดส่วนผู้ป่วยไตเสื่อมระยะที่ 3–4 ที่ต้องเข้าคลินิกชะลอไตเสื่อมเข้มข้น (ต่ำกว่ายิ่งดี)',
+    displayOrder: 14,
+  },
+  {
+    code: 'sp_cvd_high_risk',
+    titleTh: 'สัดส่วนผู้ป่วย DM/HT ความเสี่ยง CVD ระดับสูง (Thai CV Risk ≥ 20%)',
+    shortLabel: 'CVD เสี่ยงสูง ≥20%',
+    group: 'sp_cvd',
+    hdcTable: 's_cvd_risk_score',
+    unit: '%',
+    direction: 'lower_better',
+    targetPass: 15,
+    targetWarn: 25,
+    descriptionTh: 'ร้อยละผู้ป่วยที่ประเมิน Thai CV Risk แล้วพบความเสี่ยงสูง (20% ขึ้นไป) ต้องปรับพฤติกรรมเข้มข้น',
+    displayOrder: 15,
+  },
+  {
+    code: 'sp_breast_screen',
+    titleTh: 'สตรีอายุ 30–70 ปี ได้รับการคัดกรองมะเร็งเต้านมด้วยตนเอง',
+    shortLabel: 'คัดกรองเต้านม',
+    group: 'sp_cancer_mental',
+    hdcTable: 's_breast_screen',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 80,
+    targetWarn: 60,
+    descriptionTh: 'ร้อยละกลุ่มเป้าหมายสตรีอายุ 30–70 ปี ที่ได้รับการสอนและบันทึกตรวจเต้านมด้วยตนเอง',
+    displayOrder: 16,
+  },
+  {
+    code: 'sp_colon_screen',
+    titleTh: 'ประชากรอายุ 50–70 ปี คัดกรองมะเร็งลำไส้ใหญ่ด้วย FIT Test',
+    shortLabel: 'FIT Test ลำไส้ใหญ่',
+    group: 'sp_cancer_mental',
+    hdcTable: 's_colon_screen',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 35,
+    targetWarn: 20,
+    descriptionTh: 'ร้อยละประชากรอายุ 50–70 ปี ที่ได้รับการตรวจคัดกรอง FIT Test เพื่อเฝ้าระวังมะเร็งลำไส้ใหญ่',
+    displayOrder: 17,
+  },
+  {
+    code: 'sp_alcohol_care',
+    titleTh: 'การบำบัด/ติดตามผู้มีปัญหาการดื่มสุรา (Alcohol Care)',
+    shortLabel: 'ติดตามผู้ดื่มสุรา',
+    group: 'sp_cancer_mental',
+    hdcTable: 's_alcohol',
+    unit: '%',
+    direction: 'higher_better',
+    targetPass: 50,
+    targetWarn: 25,
+    descriptionTh: 'ร้อยละผู้มีปัญหาการดื่มสุราที่ได้รับการคัดกรองและติดตามดูแลต่อเนื่องในระบบ HDC',
+    displayOrder: 18,
   },
 ];
 

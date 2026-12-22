@@ -71,7 +71,7 @@ service cloud.firestore {
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 64 && data.code.matches('^[a-zA-Z0-9_\\-]+$')
         && data.titleTh is string && data.titleTh.size() >= 1 && data.titleTh.size() <= 200
         && data.shortLabel is string && data.shortLabel.size() >= 1 && data.shortLabel.size() <= 80
-        && data.group is string && data.group in ['screening', 'control', 'cvd_ckd', 'incidence_mortality']
+        && data.group is string && data.group in ['screening', 'control', 'cvd_ckd', 'incidence_mortality', 'sp_ncd', 'sp_ckd', 'sp_cvd', 'sp_cancer_mental']
         && data.hdcTable is string && data.hdcTable.size() <= 80
         && data.unit is string && data.unit.size() <= 40
         && data.direction is string && data.direction in ['higher_better', 'lower_better']
@@ -100,7 +100,7 @@ service cloud.firestore {
         && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80
         && data.source is string && data.source in ['hdc_api', 'csv_import', 'json_import', 'baseline_seed']
         && data.sourceLabel is string && data.sourceLabel.size() <= 160
-        && data.districtMetrics is map && data.districtMetrics.size() <= 25
+        && data.districtMetrics is map && data.districtMetrics.size() <= 40
         && data.unitSummaries is list && data.unitSummaries.size() <= 20
         && (data.unitSummaries.size() == 0 || data.unitSummaries[0] is map)
         && (!('note' in data) || (data.note is string && data.note.size() <= 500))
@@ -184,7 +184,7 @@ service cloud.firestore {
         && data.telegramChatId is string && data.telegramChatId.size() <= 64
         && data.alertOnBelowTarget is bool
         && data.alertWeeklyDigest is bool
-        && (!('customEndpoints' in data) || (data.customEndpoints is map && data.customEndpoints.size() <= 20))
+        && (!('customEndpoints' in data) || (data.customEndpoints is map && data.customEndpoints.size() <= 30))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

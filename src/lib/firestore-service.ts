@@ -17,6 +17,7 @@ import {
   buildStarterBaselineSnapshots,
   DEFAULT_APP_SETTING,
   DEFAULT_KPI_DEFINITIONS,
+  DEFAULT_SERVICE_PLAN_KPI_DEFINITIONS,
   type AppSettingRecord,
   type KpiTargetRecord,
   type NcdSnapshotRecord,
@@ -71,7 +72,7 @@ export async function loadAllWorkspaceData(uid: string): Promise<{
   const kpiPath = 'kpiTargets';
   let kpis: KpiTargetRecord[] = [];
   try {
-    const q = query(collection(db, kpiPath), where('ownerId', '==', uid), limit(30));
+    const q = query(collection(db, kpiPath), where('ownerId', '==', uid), limit(50));
     const snap = await getDocs(q);
     kpis = snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<KpiTargetRecord, 'id'>) }))
@@ -206,7 +207,8 @@ export async function initializeDefaultKpisAndSettings(uid: string): Promise<voi
 
   try {
     const batch = writeBatch(db);
-    for (const def of DEFAULT_KPI_DEFINITIONS) {
+    const allDefs = [...DEFAULT_KPI_DEFINITIONS, ...DEFAULT_SERVICE_PLAN_KPI_DEFINITIONS];
+    for (const def of allDefs) {
       const docId = `${prefix}_${def.code}`;
       batch.set(doc(db, 'kpiTargets', docId), {
         ownerId: uid,
@@ -236,6 +238,44 @@ export async function initializeDefaultKpisAndSettings(uid: string): Promise<voi
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'kpiTargets/settings');
+  }
+}
+
+export async function initializeMissingServicePlanKpis(
+  uid: string,
+  existingKpis: KpiTargetRecord[]
+): Promise<boolean> {
+  const existingCodes = new Set(existingKpis.map((k) => k.code));
+  const missing = DEFAULT_SERVICE_PLAN_KPI_DEFINITIONS.filter((d) => !existingCodes.has(d.code));
+  if (missing.length === 0) return false;
+
+  const prefix = safeIdPrefix(uid);
+  try {
+    const batch = writeBatch(db);
+    for (const def of missing) {
+      const docId = `${prefix}_${def.code}`;
+      batch.set(doc(db, 'kpiTargets', docId), {
+        ownerId: uid,
+        code: def.code,
+        titleTh: def.titleTh.slice(0, 200),
+        shortLabel: def.shortLabel.slice(0, 80),
+        group: def.group,
+        hdcTable: def.hdcTable.slice(0, 80),
+        unit: def.unit.slice(0, 40),
+        direction: def.direction,
+        targetPass: def.targetPass,
+        targetWarn: def.targetWarn,
+        descriptionTh: (def.descriptionTh || '').slice(0, 500),
+        displayOrder: def.displayOrder,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'kpiTargets');
+    return false;
   }
 }
 

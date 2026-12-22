@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Activity,
@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Database,
   FileDown,
+  Layers,
   LineChart,
   Loader2,
   LogOut,
@@ -19,6 +20,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OverviewView } from './components/OverviewView';
 import { ReportPrintView } from './components/ReportPrintView';
+import { ServicePlanView } from './components/ServicePlanView';
 import { SyncImportView } from './components/SyncImportView';
 import { TargetsTelegramView } from './components/TargetsTelegramView';
 import { TrendsView } from './components/TrendsView';
@@ -28,22 +30,33 @@ import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   ensureUserProfile,
   initializeDefaultKpisAndSettings,
+  initializeMissingServicePlanKpis,
   loadAllWorkspaceData,
   seedBaselineSnapshotsExplicit,
 } from './lib/firestore-service';
-import type {
-  AppSettingRecord,
-  KpiTargetRecord,
-  NcdSnapshotRecord,
-  SyncLogRecord,
-  WeeklyReportRecord,
+import {
+  isServicePlanGroup,
+  type AppSettingRecord,
+  type KpiTargetRecord,
+  type NcdSnapshotRecord,
+  type SyncLogRecord,
+  type WeeklyReportRecord,
 } from './lib/ncd-domain';
 
-type NavTab = 'overview' | 'compare' | 'trends' | 'analysis' | 'sync' | 'targets' | 'report';
+type NavTab =
+  | 'overview'
+  | 'compare'
+  | 'service_plan'
+  | 'trends'
+  | 'analysis'
+  | 'sync'
+  | 'targets'
+  | 'report';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'ภาพรวมอำเภอ', icon: BarChart3 },
   { id: 'compare', label: 'เปรียบเทียบ 7 หน่วยบริการ', icon: ArrowLeftRight },
+  { id: 'service_plan', label: 'Service Plan 4 สาขา', icon: Layers },
   { id: 'trends', label: 'แนวโน้ม & หน่วยบริการ', icon: LineChart },
   { id: 'analysis', label: 'วิเคราะห์รายสัปดาห์', icon: Sparkles },
   { id: 'sync', label: 'ซิงค์ HDC & นำเข้า', icon: Database },
@@ -54,6 +67,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
 const NAV_LABELS: Record<NavTab, string> = {
   overview: 'ภาพรวมอำเภอ',
   compare: 'เปรียบเทียบ 7 หน่วยบริการ',
+  service_plan: 'ข้อมูลตอบสนอง Service Plan 4 สาขา',
   trends: 'แนวโน้ม & หน่วยบริการ',
   analysis: 'วิเคราะห์รายสัปดาห์',
   sync: 'ซิงค์ HDC & นำเข้า',
@@ -109,10 +123,15 @@ function DashboardShell() {
     try {
       await ensureUserProfile(user);
       let data = await loadAllWorkspaceData(user.uid);
-      // Initialize default 10 KPI definitions and district config once for first-time user
+      // Initialize default KPI definitions and district config once for first-time user
       if (data.kpis.length === 0 || !data.settings) {
         await initializeDefaultKpisAndSettings(user.uid);
         data = await loadAllWorkspaceData(user.uid);
+      } else {
+        const addedSp = await initializeMissingServicePlanKpis(user.uid, data.kpis);
+        if (addedSp) {
+          data = await loadAllWorkspaceData(user.uid);
+        }
       }
       setKpis(data.kpis);
       setSnapshots(data.snapshots);
@@ -172,6 +191,10 @@ function DashboardShell() {
     }
   };
 
+  const coreKpis = useMemo(
+    () => kpis.filter((k) => !isServicePlanGroup(k.group)),
+    [kpis]
+  );
   const latestSnapshot = snapshots[0] || null;
   const prevSnapshot = snapshots[1] || null;
   const latestReport = reports[0] || null;
@@ -390,7 +413,7 @@ function DashboardShell() {
             <>
               {activeTab === 'overview' && (
                 <OverviewView
-                  kpis={kpis}
+                  kpis={coreKpis}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
                   onNavigateTab={(tab) => setActiveTab(tab)}
@@ -400,17 +423,27 @@ function DashboardShell() {
               )}
               {activeTab === 'compare' && (
                 <UnitComparisonView
-                  kpis={kpis}
+                  kpis={coreKpis}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
                   onNavigateSync={() => setActiveTab('sync')}
+                />
+              )}
+              {activeTab === 'service_plan' && (
+                <ServicePlanView
+                  uid={user.uid}
+                  kpis={kpis}
+                  latestSnapshot={latestSnapshot}
+                  settings={settings}
+                  onRefresh={refreshWorkspace}
+                  onToast={showToast}
                 />
               )}
               {activeTab === 'trends' && <TrendsView kpis={kpis} snapshots={snapshots} />}
               {activeTab === 'analysis' && (
                 <WeeklyAnalysisView
                   uid={user.uid}
-                  kpis={kpis}
+                  kpis={coreKpis}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
                   reports={reports}
@@ -422,7 +455,7 @@ function DashboardShell() {
               {activeTab === 'sync' && (
                 <SyncImportView
                   uid={user.uid}
-                  kpis={kpis}
+                  kpis={coreKpis}
                   latestSnapshot={latestSnapshot}
                   settings={settings}
                   syncLogs={syncLogs}
