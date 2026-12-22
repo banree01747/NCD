@@ -271,12 +271,22 @@ function DashboardShell() {
   };
 
   const availableFiscalYears = useMemo(() => {
-    const years = new Set<string>();
+    const now = new Date();
+    const currentThaiFy = now.getFullYear() + 543 + (now.getMonth() >= 9 ? 1 : 0);
+    const years = new Set<string>([
+      String(currentThaiFy),
+      '2570',
+      '2569',
+      '2568',
+      '2567',
+      '2566',
+    ]);
     for (const s of snapshots) if (s.fiscalYear) years.add(s.fiscalYear);
     for (const p of actionPlans) if (p.fiscalYear) years.add(p.fiscalYear);
+    for (const m of meetingMinutes) if (m.fiscalYear) years.add(m.fiscalYear);
     if (settings?.fiscalYear) years.add(settings.fiscalYear);
     return Array.from(years).sort((a, b) => b.localeCompare(a));
-  }, [snapshots, actionPlans, settings?.fiscalYear]);
+  }, [snapshots, actionPlans, meetingMinutes, settings?.fiscalYear]);
 
   const filteredSnapshots = useMemo(
     () =>
