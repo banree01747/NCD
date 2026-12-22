@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Save, Send } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
+import { formatApiUnavailableError, safeReadJson } from '../lib/hdc-client';
 import { saveAppSettings, updateKpiTarget } from '../lib/firestore-service';
 import {
   evaluateKpiStatus,
@@ -97,9 +98,9 @@ export const TargetsTelegramView: React.FC<Props> = ({
       try {
         const headers = await getAuthHeader();
         const resp = await fetch('/api/telegram/status', { headers });
-        if (!resp.ok || !active) return;
-        const data = (await resp.json()) as { tokenConfigured?: boolean };
-        if (active) setTokenConfigured(Boolean(data.tokenConfigured));
+        const parsed = await safeReadJson<{ tokenConfigured?: boolean }>(resp);
+        if (!resp.ok || !parsed.isJson || !active) return;
+        if (active) setTokenConfigured(Boolean(parsed.data?.tokenConfigured));
       } catch {
         if (active) setTokenConfigured(false);
       }
@@ -235,9 +236,9 @@ export const TargetsTelegramView: React.FC<Props> = ({
           message,
         }),
       });
-      const data = (await resp.json()) as { error?: string; ok?: boolean };
-      if (!resp.ok || !data.ok) {
-        onToast('error', data.error || 'ส่งข้อความทดสอบไม่สำเร็จ');
+      const parsed = await safeReadJson<{ error?: string; ok?: boolean }>(resp);
+      if (!resp.ok || !parsed.isJson || !parsed.data?.ok) {
+        onToast('error', formatApiUnavailableError(parsed, 'ส่งข้อความทดสอบไม่สำเร็จ'));
         return;
       }
       onToast('success', 'ส่งข้อความทดสอบไปยัง Telegram เรียบร้อยแล้ว');

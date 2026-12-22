@@ -850,7 +850,18 @@ async function startServer() {
         res.status(502).json({ ok: false, error: `เซิร์ฟเวอร์ HDC ตอบกลับ HTTP ${resp.status}` });
         return;
       }
-      const json = (await resp.json()) as unknown;
+      const rawText = await resp.text();
+      let json: unknown;
+      try {
+        json = JSON.parse(rawText);
+      } catch {
+        res.status(502).json({
+          ok: false,
+          error:
+            'เซิร์ฟเวอร์ HDC ปลายทางไม่ส่งคืนข้อมูล JSON (กรุณาตรวจสอบ Base URL เช่น https://opendata.moph.go.th หรือระบบต้นทางอาจปิดปรับปรุงชั่วคราว)',
+        });
+        return;
+      }
       const rows = extractRows(json);
       const agg = aggregateRowsForDistrict(rows, parsed.data.amphurCode);
       res.json({

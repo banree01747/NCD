@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { FileText, Loader2, Send, Sparkles } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
+import { formatApiUnavailableError, safeReadJson } from '../lib/hdc-client';
 import { markReportTelegramSent, saveWeeklyReport } from '../lib/firestore-service';
 import {
   evaluateKpiStatus,
@@ -144,17 +145,21 @@ export const WeeklyAnalysisView: React.FC<Props> = ({
           unitHighlights,
         }),
       });
-      const data = (await resp.json()) as {
+      const parsed = await safeReadJson<{
         error?: string;
         headlineTh?: string;
         summaryTh?: string;
         strengths?: string[];
         urgentUnits?: string[];
         actionPlan?: string[];
-      };
+      }>(resp);
+      const data = parsed.data || {};
 
-      if (!resp.ok || !data.summaryTh) {
-        onToast('error', data.error || 'ไม่สามารถวิเคราะห์แนวโน้มด้วย AI ได้');
+      if (!resp.ok || !parsed.isJson || !data.summaryTh) {
+        onToast(
+          'error',
+          formatApiUnavailableError(parsed, 'ไม่สามารถวิเคราะห์แนวโน้มด้วย AI ได้')
+        );
         return;
       }
 
@@ -208,9 +213,9 @@ export const WeeklyAnalysisView: React.FC<Props> = ({
           message: lines,
         }),
       });
-      const data = (await resp.json()) as { error?: string; ok?: boolean };
-      if (!resp.ok || !data.ok) {
-        onToast('error', data.error || 'ส่งข้อความผ่าน Telegram ไม่สำเร็จ');
+      const parsed = await safeReadJson<{ error?: string; ok?: boolean }>(resp);
+      if (!resp.ok || !parsed.isJson || !parsed.data?.ok) {
+        onToast('error', formatApiUnavailableError(parsed, 'ส่งข้อความผ่าน Telegram ไม่สำเร็จ'));
         return;
       }
 

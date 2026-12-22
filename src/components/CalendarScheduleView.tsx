@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
+import { formatApiUnavailableError, safeReadJson } from '../lib/hdc-client';
 import {
   createCalendarEvent,
   createCalendarEventsBatch,
@@ -323,9 +324,9 @@ export const CalendarScheduleView: React.FC<Props> = ({
           message,
         }),
       });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
-      if (!resp.ok || !data.ok) {
-        onToast('error', data.error || 'ส่งแจ้งเตือน Telegram ไม่สำเร็จ');
+      const parsed = await safeReadJson<{ ok?: boolean; error?: string }>(resp);
+      if (!resp.ok || !parsed.isJson || !parsed.data?.ok) {
+        onToast('error', formatApiUnavailableError(parsed, 'ส่งแจ้งเตือน Telegram ไม่สำเร็จ'));
         return;
       }
       await updateCalendarEvent(ev.id, { telegramSentAt: new Date().toISOString() });
@@ -362,9 +363,9 @@ export const CalendarScheduleView: React.FC<Props> = ({
           message,
         }),
       });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
-      if (!resp.ok || !data.ok) {
-        onToast('error', data.error || 'ส่งสรุปแจ้งเตือนเข้า Telegram ไม่สำเร็จ');
+      const parsed = await safeReadJson<{ ok?: boolean; error?: string }>(resp);
+      if (!resp.ok || !parsed.isJson || !parsed.data?.ok) {
+        onToast('error', formatApiUnavailableError(parsed, 'ส่งสรุปแจ้งเตือนเข้า Telegram ไม่สำเร็จ'));
         return;
       }
       const sentAt = new Date().toISOString();

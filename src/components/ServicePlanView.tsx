@@ -13,6 +13,12 @@ import {
 import { Check, CheckCircle2, Loader2, RefreshCw, XCircle } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
 import {
+  CORE_LIVE_HDC_TABLES,
+  safeReadJson,
+  SERVICE_PLAN_LIVE_HDC_TABLES,
+  syncHdcDirectBrowser,
+} from '../lib/hdc-client';
+import {
   appendSyncLog,
   createSnapshotRecord,
   updateKpiTarget,
@@ -251,7 +257,7 @@ export const ServicePlanView: React.FC<Props> = ({
         }),
       });
 
-      const data = (await resp.json()) as {
+      type SpSyncResp = {
         status?: 'success' | 'partial' | 'failed';
         tablesChecked?: number;
         recordsUpdated?: number;
@@ -261,10 +267,31 @@ export const ServicePlanView: React.FC<Props> = ({
         message?: string;
         error?: string;
       };
+      const parsed = await safeReadJson<SpSyncResp>(resp);
+      let data: SpSyncResp;
 
-      if (!resp.ok) {
-        onToast('error', data.error || 'ไม่สามารถซิงค์ข้อมูล Service Plan จาก HDC Open Data ได้');
-        return;
+      if (!parsed.isJson) {
+        data = await syncHdcDirectBrowser({
+          baseUrl,
+          changwatCode,
+          amphurCode,
+          fiscalYear,
+          customEndpoints: settings?.customEndpoints || {},
+          kpiTables,
+          tablesList:
+            mode === 'all_live'
+              ? [...CORE_LIVE_HDC_TABLES, ...SERVICE_PLAN_LIVE_HDC_TABLES]
+              : SERVICE_PLAN_LIVE_HDC_TABLES,
+        });
+      } else {
+        data = parsed.data || {};
+        if (!resp.ok) {
+          onToast(
+            'error',
+            data.error || 'ไม่สามารถซิงค์ข้อมูล Service Plan จาก HDC Open Data ได้'
+          );
+          return;
+        }
       }
 
       setSyncReports(data.tableReports || []);

@@ -3,6 +3,13 @@ import Papa from 'papaparse';
 import { Activity, Download, Loader2, RefreshCw, Save, Upload } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
 import {
+  CORE_LIVE_HDC_TABLES,
+  formatApiUnavailableError,
+  safeReadJson,
+  syncHdcDirectBrowser,
+  testHdcDirectBrowser,
+} from '../lib/hdc-client';
+import {
   appendSyncLog,
   createSnapshotRecord,
   saveAppSettings,
@@ -130,13 +137,13 @@ export const SyncImportView: React.FC<Props> = ({
       try {
         const headers = await getAuthHeader();
         const resp = await fetch('/api/schedule/status', { headers });
-        if (!resp.ok || !active) return;
-        const data = (await resp.json()) as {
+        const parsed = await safeReadJson<{
           lastRunStatus: string;
           lastRunMessage: string;
           lastRunAt: string | null;
-        };
-        if (active) setScheduleStatus(data);
+        }>(resp);
+        if (!resp.ok || !parsed.isJson || !parsed.data || !active) return;
+        if (active) setScheduleStatus(parsed.data);
       } catch {
         // Non-blocking status check
       }
@@ -185,9 +192,12 @@ export const SyncImportView: React.FC<Props> = ({
           customEndpoints: settings.customEndpoints || {},
         }),
       });
-      const data = (await resp.json()) as { error?: string };
-      if (!resp.ok) {
-        onToast('error', data.error || 'บันทึกตารางซิงค์ฝั่งเซิร์ฟเวอร์ไม่สำเร็จ');
+      const parsed = await safeReadJson<{ error?: string }>(resp);
+      if (!resp.ok || !parsed.isJson) {
+        onToast(
+          'error',
+          formatApiUnavailableError(parsed, 'บันทึกตารางซิงค์ฝั่งเซิร์ฟเวอร์ไม่สำเร็จ')
+        );
         return;
       }
 
@@ -220,12 +230,26 @@ export const SyncImportView: React.FC<Props> = ({
           fiscalYear,
         }),
       });
-      const data = (await resp.json()) as {
+      const parsed = await safeReadJson<{
         ok?: boolean;
         message?: string;
         hospcodes?: string[];
         error?: string;
-      };
+      }>(resp);
+
+      if (!parsed.isJson) {
+        const direct = await testHdcDirectBrowser({
+          baseUrl: hdcBaseUrl.trim(),
+          changwatCode,
+          amphurCode,
+          fiscalYear,
+        });
+        setTestResult(direct);
+        onToast(direct.ok ? 'success' : 'error', direct.message);
+        return;
+      }
+
+      const data = parsed.data || {};
       const ok = Boolean(resp.ok && data.ok);
       const message = data.message || data.error || 'ไม่สามารถเชื่อมต่อ HDC Open Data ได้';
       setTestResult({ ok, message, hospcodes: data.hospcodes });
@@ -259,7 +283,7 @@ export const SyncImportView: React.FC<Props> = ({
           kpiTables,
         }),
       });
-      const result = (await resp.json()) as {
+      type SyncResp = {
         status?: 'success' | 'partial' | 'failed';
         tablesChecked?: number;
         recordsUpdated?: number;
@@ -269,17 +293,32 @@ export const SyncImportView: React.FC<Props> = ({
         message?: string;
         error?: string;
       };
+      const parsed = await safeReadJson<SyncResp>(resp);
+      let result: SyncResp;
 
-      if (!resp.ok || !result.status) {
-        onToast('error', result.error || 'ไม่สามารถเรียกซิงค์ HDC Open Data ได้');
-        return;
+      if (!parsed.isJson) {
+        result = await syncHdcDirectBrowser({
+          baseUrl: hdcBaseUrl.trim(),
+          changwatCode,
+          amphurCode,
+          fiscalYear,
+          customEndpoints: settings?.customEndpoints || {},
+          kpiTables,
+          tablesList: CORE_LIVE_HDC_TABLES,
+        });
+      } else {
+        result = parsed.data || {};
+        if (!resp.ok || !result.status) {
+          onToast('error', result.error || 'ไม่สามารถเรียกซิงค์ HDC Open Data ได้');
+          return;
+        }
       }
 
       setTableReports(result.tableReports || []);
 
       await appendSyncLog(uid, {
         source: 'hdc_api',
-        status: result.status,
+        status: result.status || 'failed',
         endpointUrl: hdcBaseUrl.trim(),
         tablesChecked: result.tablesChecked || 0,
         recordsUpdated: result.recordsUpdated || 0,

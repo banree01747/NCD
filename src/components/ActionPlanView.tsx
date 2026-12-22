@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
+import { formatApiUnavailableError, safeReadJson } from '../lib/hdc-client';
 import {
   createActionPlansBatchWithEvents,
   createActionPlanWithOptionalEvent,
@@ -455,9 +456,9 @@ export const ActionPlanView: React.FC<Props> = ({
           message,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        throw new Error(json.error || 'ส่งข้อความ Telegram ไม่สำเร็จ');
+      const parsed = await safeReadJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !parsed.isJson || !parsed.data?.ok) {
+        throw new Error(formatApiUnavailableError(parsed, 'ส่งข้อความ Telegram ไม่สำเร็จ'));
       }
       if (singleId) {
         const target = targetPlans[0];
