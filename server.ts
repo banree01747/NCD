@@ -242,26 +242,108 @@ function extractRowNumbers(
   return { target, result, directRate };
 }
 
+function extractAmphurCode(row: Record<string, unknown>, changwatCode = '19'): string {
+  const rawArea = String(row.areacode ?? row.area_code ?? '').trim();
+  if (rawArea.length >= 4 && rawArea.startsWith(changwatCode)) {
+    return rawArea.slice(0, 4);
+  }
+  const rawAmp = String(row.ampur ?? row.amphur ?? row.ampurcode ?? '').trim();
+  if (rawAmp.length >= 4 && rawAmp.startsWith(changwatCode)) {
+    return rawAmp.slice(0, 4);
+  }
+  if (/^\d{2}$/.test(rawAmp)) {
+    return `${changwatCode}${rawAmp}`;
+  }
+  const hosp = String(row.hospcode ?? row.hcode ?? row.hosp_code ?? '').trim();
+  if (DON_PHUT_HOSPCODES.has(hosp)) {
+    return '1907';
+  }
+  return '';
+}
+
 function aggregateRowsForDistrict(
   rows: Array<Record<string, unknown>>,
   amphurCode: string,
-  kpiCode?: string
+  kpiCode?: string,
+  changwatCode = '19'
 ): {
   targetPop: number;
   resultCount: number;
   rate: number;
   matchedRows: number;
   unitBreakdown: Record<string, { targetPop: number; resultCount: number; rate: number }>;
+  provinceMetric: { targetPop: number; resultCount: number; rate: number } | null;
+  amphurBreakdown: Record<string, { targetPop: number; resultCount: number; rate: number }>;
 } | null {
-  const filtered = rows.filter((row) => {
+  // Compute province-wide & per-amphur aggregates across all amphurs in the province payload
+  let provTargetSum = 0;
+  let provResultSum = 0;
+  const provRates: number[] = [];
+  const amphurBuckets = new Map<string, { target: number; result: number; rates: number[] }>();
+
+  const filtered: Array<Record<string, unknown>> = [];
+
+  for (const row of rows) {
+    const rowAmp = extractAmphurCode(row, changwatCode);
     const area = String(row.areacode ?? row.area_code ?? row.ampur ?? row.amphur ?? '');
-    const hosp = String(row.hospcode ?? row.hcode ?? row.hosp_code ?? '');
-    if (area.startsWith(amphurCode)) return true;
-    if (DON_PHUT_HOSPCODES.has(hosp)) return true;
-    return false;
-  });
+    const hosp = String(row.hospcode ?? row.hcode ?? row.hosp_code ?? '').trim();
+    const isTargetDistrict = area.startsWith(amphurCode) || DON_PHUT_HOSPCODES.has(hosp);
+    if (isTargetDistrict) {
+      filtered.push(row);
+    }
+
+    if (rowAmp && /^\d{4}$/.test(rowAmp)) {
+      const { target, result, directRate } = extractRowNumbers(row, kpiCode);
+      if (!amphurBuckets.has(rowAmp)) {
+        amphurBuckets.set(rowAmp, { target: 0, result: 0, rates: [] });
+      }
+      const ampBucket = amphurBuckets.get(rowAmp)!;
+      if (target !== null && result !== null && target > 0) {
+        provTargetSum += target;
+        provResultSum += result;
+        ampBucket.target += target;
+        ampBucket.result += result;
+      } else if (directRate !== null) {
+        provRates.push(directRate);
+        ampBucket.rates.push(directRate);
+      }
+    }
+  }
 
   if (filtered.length === 0) return null;
+
+  const amphurBreakdown: Record<string, { targetPop: number; resultCount: number; rate: number }> = {};
+  for (const [amp, b] of amphurBuckets.entries()) {
+    if (b.target > 0) {
+      amphurBreakdown[amp] = {
+        targetPop: Math.round(b.target),
+        resultCount: Math.round(b.result),
+        rate: Number(((b.result / b.target) * 100).toFixed(2)),
+      };
+    } else if (b.rates.length > 0) {
+      const avg = b.rates.reduce((x, y) => x + y, 0) / b.rates.length;
+      amphurBreakdown[amp] = {
+        targetPop: 0,
+        resultCount: 0,
+        rate: Number(avg.toFixed(2)),
+      };
+    }
+  }
+
+  const provinceMetric =
+    provTargetSum > 0
+      ? {
+          targetPop: Math.round(provTargetSum),
+          resultCount: Math.round(provResultSum),
+          rate: Number(((provResultSum / provTargetSum) * 100).toFixed(2)),
+        }
+      : provRates.length > 0
+        ? {
+            targetPop: 0,
+            resultCount: 0,
+            rate: Number((provRates.reduce((a, b) => a + b, 0) / provRates.length).toFixed(2)),
+          }
+        : null;
 
   let targetSum = 0;
   let resultSum = 0;
@@ -317,6 +399,8 @@ function aggregateRowsForDistrict(
       rate: Number(((resultSum / targetSum) * 100).toFixed(2)),
       matchedRows: filtered.length,
       unitBreakdown,
+      provinceMetric,
+      amphurBreakdown,
     };
   }
   if (rateOnlyValues.length > 0) {
@@ -327,6 +411,8 @@ function aggregateRowsForDistrict(
       rate: Number(avg.toFixed(2)),
       matchedRows: filtered.length,
       unitBreakdown,
+      provinceMetric,
+      amphurBreakdown,
     };
   }
   return null;
@@ -403,6 +489,8 @@ async function runHdcSync(params: HdcSyncParams) {
       recordsUpdated: 0,
       parsedMetrics: {} as Record<string, { targetPop: number; resultCount: number; rate: number }>,
       unitMetrics: {} as Record<string, Record<string, { targetPop: number; resultCount: number; rate: number }>>,
+      provinceMetrics: {} as Record<string, { targetPop: number; resultCount: number; rate: number }>,
+      amphurMetrics: {} as Record<string, Record<string, { targetPop: number; resultCount: number; rate: number }>>,
       tableReports: [] as Array<{ kpiCode: string; table: string; url: string; ok: boolean; detail: string; matchedRows: number }>,
       message: 'URL ของระบบ HDC ต้องขึ้นต้นด้วย https:// และเป็นโดเมนทางการ *.moph.go.th เท่านั้น',
     };
@@ -410,6 +498,8 @@ async function runHdcSync(params: HdcSyncParams) {
 
   const parsedMetrics: Record<string, { targetPop: number; resultCount: number; rate: number }> = {};
   const unitMetrics: Record<string, Record<string, { targetPop: number; resultCount: number; rate: number }>> = {};
+  const provinceMetrics: Record<string, { targetPop: number; resultCount: number; rate: number }> = {};
+  const amphurMetrics: Record<string, Record<string, { targetPop: number; resultCount: number; rate: number }>> = {};
   const tableReports: Array<{
     kpiCode: string;
     table: string;
@@ -516,7 +606,7 @@ async function runHdcSync(params: HdcSyncParams) {
       }
     }
 
-    const agg = aggregateRowsForDistrict(rows, params.amphurCode, item.kpiCode);
+    const agg = aggregateRowsForDistrict(rows, params.amphurCode, item.kpiCode, params.changwatCode);
 
     if (!agg) {
       tableReports.push({
@@ -541,13 +631,20 @@ async function runHdcSync(params: HdcSyncParams) {
       if (!unitMetrics[hosp]) unitMetrics[hosp] = {};
       unitMetrics[hosp][item.kpiCode] = metric;
     }
+    if (agg.provinceMetric) {
+      provinceMetrics[item.kpiCode] = agg.provinceMetric;
+    }
+    for (const [amp, metric] of Object.entries(agg.amphurBreakdown)) {
+      if (!amphurMetrics[amp]) amphurMetrics[amp] = {};
+      amphurMetrics[amp][item.kpiCode] = metric;
+    }
 
     tableReports.push({
       kpiCode: item.kpiCode,
       table: effectiveTable,
       url: validated.toString(),
       ok: true,
-      detail: `พบ ${agg.matchedRows} แถว · ${Object.keys(agg.unitBreakdown).length} หน่วยบริการ (อัตรา ${agg.rate}%)`,
+      detail: `พบ ${agg.matchedRows} แถว · ${Object.keys(agg.unitBreakdown).length} หน่วยบริการ (อัตรา ${agg.rate}%${agg.provinceMetric ? ` · เฉลี่ยจังหวัด ${agg.provinceMetric.rate}%` : ''})`,
       matchedRows: agg.matchedRows,
     });
   }
@@ -572,6 +669,8 @@ async function runHdcSync(params: HdcSyncParams) {
     recordsUpdated: totalMatchedRows,
     parsedMetrics,
     unitMetrics,
+    provinceMetrics,
+    amphurMetrics,
     tableReports,
     message,
   };

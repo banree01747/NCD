@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Papa from 'papaparse';
-import { Activity, Download, Loader2, RefreshCw, Save, Upload } from 'lucide-react';
+import { Activity, CalendarRange, CheckCircle2, Download, Loader2, RefreshCw, Save, Upload } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
 import {
   CORE_LIVE_HDC_TABLES,
   formatApiUnavailableError,
   safeReadJson,
+  SERVICE_PLAN_LIVE_HDC_TABLES,
   syncHdcDirectBrowser,
   testHdcDirectBrowser,
 } from '../lib/hdc-client';
@@ -16,10 +17,12 @@ import {
   updateSnapshotMetrics,
 } from '../lib/firestore-service';
 import {
+  buildAmphurSummaries,
   buildBelowTargetTelegramAlert,
   computeDistrictMetricsFromUnits,
   computeKpiGapInfo,
   DON_PHUT_UNITS,
+  getLocalTodayIso,
   getStatusLabel,
   type AppSettingRecord,
   type KpiTargetRecord,
@@ -32,6 +35,7 @@ import {
 interface Props {
   uid: string;
   kpis: KpiTargetRecord[];
+  snapshots: NcdSnapshotRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   settings: AppSettingRecord | null;
   syncLogs: SyncLogRecord[];
@@ -50,9 +54,35 @@ interface TableSyncReport {
   matchedRows: number;
 }
 
+interface MultiYearProgressItem {
+  fiscalYear: string;
+  status: 'pending' | 'running' | 'done' | 'empty' | 'error';
+  message: string;
+}
+
+function getCurrentThaiFiscalYearNum(): number {
+  const now = new Date();
+  return now.getFullYear() + 543 + (now.getMonth() >= 9 ? 1 : 0);
+}
+
+function resolveSnapshotDateForFiscalYear(fy: string): string {
+  const today = getLocalTodayIso();
+  const num = Number(fy);
+  if (!Number.isFinite(num) || num < 2550 || num > 2650) {
+    return today;
+  }
+  const adEnd = num - 543;
+  const startIso = `${adEnd - 1}-10-01`;
+  const endIso = `${adEnd}-09-30`;
+  if (today >= startIso && today <= endIso) return today;
+  if (today > endIso) return endIso;
+  return startIso;
+}
+
 export const SyncImportView: React.FC<Props> = ({
   uid,
   kpis,
+  snapshots,
   latestSnapshot,
   settings,
   syncLogs,
@@ -100,6 +130,19 @@ export const SyncImportView: React.FC<Props> = ({
     Record<string, { targetPop: string; resultCount: string; rate: string }>
   >({});
   const [savingManual, setSavingManual] = useState(false);
+
+  // Multi-year backfill state
+  const currentThaiFy = useMemo(() => getCurrentThaiFiscalYearNum(), []);
+  const backfillYearOptions = useMemo(
+    () => Array.from({ length: 5 }, (_, idx) => String(currentThaiFy - idx)),
+    [currentThaiFy]
+  );
+  const [selectedBackfillYears, setSelectedBackfillYears] = useState<string[]>(() =>
+    Array.from({ length: 4 }, (_, idx) => String(getCurrentThaiFiscalYearNum() - idx))
+  );
+  const [backfillIncludeServicePlan, setBackfillIncludeServicePlan] = useState(true);
+  const [backfillRunning, setBackfillRunning] = useState(false);
+  const [backfillProgress, setBackfillProgress] = useState<Record<string, MultiYearProgressItem>>({});
 
   const selectedManualKpi = useMemo(
     () => kpis.find((k) => k.code === manualKpiCode) || kpis[0] || null,
@@ -289,6 +332,8 @@ export const SyncImportView: React.FC<Props> = ({
         recordsUpdated?: number;
         parsedMetrics?: Record<string, MetricValue>;
         unitMetrics?: Record<string, Record<string, MetricValue>>;
+        provinceMetrics?: Record<string, MetricValue>;
+        amphurMetrics?: Record<string, Record<string, MetricValue>>;
         tableReports?: TableSyncReport[];
         message?: string;
         error?: string;
@@ -325,16 +370,17 @@ export const SyncImportView: React.FC<Props> = ({
         message: result.message || 'ดำเนินการซิงค์ HDC Open Data',
       });
 
-      // Save a new snapshot merging district totals and per-unit HDC metrics
+      // Save a new snapshot merging district totals and per-unit HDC metrics within the SAME fiscalYear
       let telegramNote = '';
       const metricKeys = Object.keys(result.parsedMetrics || {});
       if (metricKeys.length > 0 && result.parsedMetrics) {
+        const sameFyPrev = snapshots.find((s) => s.fiscalYear === fiscalYear) || null;
         const mergedDistrict: Record<string, MetricValue> = {
-          ...(latestSnapshot?.districtMetrics || {}),
+          ...(sameFyPrev?.districtMetrics || {}),
           ...result.parsedMetrics,
         };
         const unitSummaries: UnitSnapshotSummary[] = DON_PHUT_UNITS.map((unit) => {
-          const prevUnit = latestSnapshot?.unitSummaries.find(
+          const prevUnit = sameFyPrev?.unitSummaries.find(
             (u) => u.hospcode === unit.hospcode
           );
           const freshUnitMetrics = result.unitMetrics?.[unit.hospcode] || {};
@@ -348,16 +394,26 @@ export const SyncImportView: React.FC<Props> = ({
             },
           };
         });
-        const today = new Date().toISOString().slice(0, 10);
-        const periodLabel = `ซิงค์ HDC (${today})`;
+        const mergedProvince: Record<string, MetricValue> = {
+          ...(sameFyPrev?.provinceMetrics || {}),
+          ...(result.provinceMetrics || {}),
+        };
+        const mergedAmphurs = buildAmphurSummaries(
+          result.amphurMetrics,
+          sameFyPrev?.amphurSummaries
+        );
+        const snapDate = resolveSnapshotDateForFiscalYear(fiscalYear);
+        const periodLabel = `ซิงค์ HDC ปีงบฯ ${fiscalYear} (${snapDate})`;
         await createSnapshotRecord(uid, {
-          snapshotDate: today,
+          snapshotDate: snapDate,
           fiscalYear,
           periodLabel,
           source: 'hdc_api',
           sourceLabel: `HDC Open Data (${hdcBaseUrl.trim()})`,
           districtMetrics: mergedDistrict,
           unitSummaries,
+          provinceMetrics: Object.keys(mergedProvince).length > 0 ? mergedProvince : undefined,
+          amphurSummaries: mergedAmphurs,
           note: result.message || '',
         });
 
@@ -402,6 +458,213 @@ export const SyncImportView: React.FC<Props> = ({
       onToast('error', err instanceof Error ? err.message : 'ซิงค์ข้อมูลล้มเหลว');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const toggleBackfillYear = (fy: string) => {
+    setSelectedBackfillYears((prev) =>
+      prev.includes(fy) ? prev.filter((y) => y !== fy) : [...prev, fy].sort((a, b) => b.localeCompare(a))
+    );
+  };
+
+  const handleMultiYearBackfill = async () => {
+    const orderedYears = [...selectedBackfillYears].sort((a, b) => a.localeCompare(b));
+    if (orderedYears.length === 0) {
+      onToast('error', 'กรุณาเลือกปีงบประมาณอย่างน้อย 1 ปีก่อนซิงค์ย้อนหลัง');
+      return;
+    }
+
+    setBackfillRunning(true);
+    const initialProgress: Record<string, MultiYearProgressItem> = {};
+    for (const fy of orderedYears) {
+      initialProgress[fy] = { fiscalYear: fy, status: 'pending', message: 'รอคิวซิงค์...' };
+    }
+    setBackfillProgress(initialProgress);
+
+    let savedYears = 0;
+    let totalRowsAcrossYears = 0;
+    let lastTableReports: TableSyncReport[] = [];
+
+    try {
+      const headers = await getAuthHeader();
+      const kpiTables = Object.fromEntries(
+        kpis.filter((k) => k.code && k.hdcTable).map((k) => [k.code, k.hdcTable])
+      );
+
+      for (let i = 0; i < orderedYears.length; i += 1) {
+        const fy = orderedYears[i];
+        setBackfillProgress((prev) => ({
+          ...prev,
+          [fy]: { fiscalYear: fy, status: 'running', message: 'กำลังดึงข้อมูลจาก HDC...' },
+        }));
+
+        if (i > 0) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+
+        try {
+          const endpointPath = backfillIncludeServicePlan
+            ? '/api/hdc/service-plan-sync'
+            : '/api/hdc/sync';
+          const resp = await fetch(endpointPath, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({
+              baseUrl: hdcBaseUrl.trim(),
+              changwatCode,
+              amphurCode,
+              fiscalYear: fy,
+              mode: backfillIncludeServicePlan ? 'all_live' : undefined,
+              customEndpoints: settings?.customEndpoints || {},
+              kpiTables,
+            }),
+          });
+
+          type BackfillResp = {
+            status?: 'success' | 'partial' | 'failed';
+            tablesChecked?: number;
+            recordsUpdated?: number;
+            parsedMetrics?: Record<string, MetricValue>;
+            unitMetrics?: Record<string, Record<string, MetricValue>>;
+            provinceMetrics?: Record<string, MetricValue>;
+            amphurMetrics?: Record<string, Record<string, MetricValue>>;
+            tableReports?: TableSyncReport[];
+            message?: string;
+            error?: string;
+          };
+          const parsed = await safeReadJson<BackfillResp>(resp);
+          let result: BackfillResp;
+
+          if (!parsed.isJson) {
+            result = await syncHdcDirectBrowser({
+              baseUrl: hdcBaseUrl.trim(),
+              changwatCode,
+              amphurCode,
+              fiscalYear: fy,
+              customEndpoints: settings?.customEndpoints || {},
+              kpiTables,
+              tablesList: backfillIncludeServicePlan
+                ? [...CORE_LIVE_HDC_TABLES, ...SERVICE_PLAN_LIVE_HDC_TABLES]
+                : CORE_LIVE_HDC_TABLES,
+            });
+          } else {
+            result = parsed.data || {};
+            if (!resp.ok || !result.status) {
+              setBackfillProgress((prev) => ({
+                ...prev,
+                [fy]: {
+                  fiscalYear: fy,
+                  status: 'error',
+                  message: result.error || `ไม่สามารถซิงค์ปี ${fy} ได้`,
+                },
+              }));
+              continue;
+            }
+          }
+
+          if (result.tableReports && result.tableReports.length > 0) {
+            lastTableReports = result.tableReports;
+          }
+
+          const metricCount = Object.keys(result.parsedMetrics || {}).length;
+          if (metricCount > 0 && result.parsedMetrics) {
+            const sameFyPrev = snapshots.find((s) => s.fiscalYear === fy) || null;
+            const mergedDistrict: Record<string, MetricValue> = {
+              ...(sameFyPrev?.districtMetrics || {}),
+              ...result.parsedMetrics,
+            };
+            const unitSummaries: UnitSnapshotSummary[] = DON_PHUT_UNITS.map((unit) => {
+              const prevUnit = sameFyPrev?.unitSummaries.find((u) => u.hospcode === unit.hospcode);
+              const freshUnitMetrics = result.unitMetrics?.[unit.hospcode] || {};
+              return {
+                hospcode: unit.hospcode,
+                name: unit.name,
+                tambon: unit.tambon,
+                metrics: {
+                  ...(prevUnit?.metrics || {}),
+                  ...freshUnitMetrics,
+                },
+              };
+            });
+
+            const mergedProvince: Record<string, MetricValue> = {
+              ...(sameFyPrev?.provinceMetrics || {}),
+              ...(result.provinceMetrics || {}),
+            };
+            const mergedAmphurs = buildAmphurSummaries(
+              result.amphurMetrics,
+              sameFyPrev?.amphurSummaries
+            );
+
+            const snapDate = resolveSnapshotDateForFiscalYear(fy);
+            await createSnapshotRecord(uid, {
+              snapshotDate: snapDate,
+              fiscalYear: fy,
+              periodLabel: `ปิดยอด/ซิงค์ย้อนหลังปีงบฯ ${fy}`,
+              source: 'hdc_api',
+              sourceLabel: `HDC Open Data ย้อนหลัง (${hdcBaseUrl.trim()})`,
+              districtMetrics: mergedDistrict,
+              unitSummaries,
+              provinceMetrics: Object.keys(mergedProvince).length > 0 ? mergedProvince : undefined,
+              amphurSummaries: mergedAmphurs,
+              note: result.message || `ซิงค์ย้อนหลังปีงบประมาณ ${fy}`,
+            });
+
+            savedYears += 1;
+            totalRowsAcrossYears += result.recordsUpdated || 0;
+            setBackfillProgress((prev) => ({
+              ...prev,
+              [fy]: {
+                fiscalYear: fy,
+                status: 'done',
+                message: `สำเร็จ ${metricCount} ตัวชี้วัด (${result.recordsUpdated || 0} แถว)`,
+              },
+            }));
+          } else {
+            setBackfillProgress((prev) => ({
+              ...prev,
+              [fy]: {
+                fiscalYear: fy,
+                status: 'empty',
+                message: `ไม่พบข้อมูลปี ${fy} บนเซิร์ฟเวอร์ HDC`,
+              },
+            }));
+          }
+        } catch (err) {
+          setBackfillProgress((prev) => ({
+            ...prev,
+            [fy]: {
+              fiscalYear: fy,
+              status: 'error',
+              message: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างซิงค์',
+            },
+          }));
+        }
+      }
+
+      if (lastTableReports.length > 0) {
+        setTableReports(lastTableReports);
+      }
+
+      await appendSyncLog(uid, {
+        source: 'hdc_api',
+        status: savedYears === orderedYears.length ? 'success' : savedYears > 0 ? 'partial' : 'failed',
+        endpointUrl: hdcBaseUrl.trim(),
+        tablesChecked:
+          (backfillIncludeServicePlan ? 15 : 7) * orderedYears.length,
+        recordsUpdated: totalRowsAcrossYears,
+        message: `ซิงค์ย้อนหลังหลายปีงบฯ (${orderedYears.join(', ')}) สำเร็จ ${savedYears}/${orderedYears.length} ปี (${totalRowsAcrossYears} แถว)`,
+      });
+
+      await onRefresh();
+      onToast(
+        savedYears > 0 ? 'success' : 'error',
+        savedYears > 0
+          ? `ซิงค์ย้อนหลังสำเร็จ ${savedYears}/${orderedYears.length} ปีงบประมาณ (${totalRowsAcrossYears} แถว)`
+          : 'ไม่พบข้อมูลของปีงบประมาณที่เลือกบน HDC Open Data'
+      );
+    } finally {
+      setBackfillRunning(false);
     }
   };
 
@@ -482,6 +745,8 @@ export const SyncImportView: React.FC<Props> = ({
             : `${latestSnapshot.sourceLabel} + เสริมข้อมูลหน่วยบริการ`,
           districtMetrics: mergedDistrict,
           unitSummaries,
+          provinceMetrics: latestSnapshot.provinceMetrics,
+          amphurSummaries: latestSnapshot.amphurSummaries,
           note: `อัปเดตตัวชี้วัด ${selectedManualKpi.shortLabel} (${updatedCount} หน่วยบริการ)`,
         });
       } else {
@@ -865,6 +1130,106 @@ export const SyncImportView: React.FC<Props> = ({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Multi-Year Historical HDC Backfill Sync (One-Click) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <CalendarRange className="w-4 h-4 text-[#0F766E]" />
+              ซิงค์ข้อมูล HDC ย้อนหลังหลายปีงบประมาณ (คลิกเดียว)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              ดึงข้อมูลย้อนหลังทีละปีงบประมาณแบบเรียงลำดับเพื่อไม่ให้เกินขีดจำกัดของ MOPH Open Data พร้อมบันทึกแยกปีสำหรับหน้าเปรียบเทียบข้ามปีงบฯ
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleMultiYearBackfill()}
+            disabled={backfillRunning || syncing || testingConnection || selectedBackfillYears.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 self-start md:self-auto"
+          >
+            {backfillRunning ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <RefreshCw className="w-4 h-4" />
+            )}
+            {backfillRunning
+              ? 'กำลังซิงค์ย้อนหลัง...'
+              : `ซิงค์ย้อนหลัง ${selectedBackfillYears.length} ปีที่เลือก (คลิกเดียว)`}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {backfillYearOptions.map((fy) => {
+            const checked = selectedBackfillYears.includes(fy);
+            const hasExisting = snapshots.some((s) => s.fiscalYear === fy);
+            return (
+              <label
+                key={fy}
+                className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                  checked
+                    ? 'bg-[#F0FDFA] border-[#0F766E] text-[#0F766E] font-semibold'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={backfillRunning}
+                  checked={checked}
+                  onChange={() => toggleBackfillYear(fy)}
+                  className="w-3.5 h-3.5 accent-[#0F766E]"
+                />
+                <span className="font-mono">ปีงบฯ {fy}</span>
+                {hasExisting && (
+                  <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                    มีข้อมูลแล้ว
+                  </span>
+                )}
+              </label>
+            );
+          })}
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            disabled={backfillRunning}
+            checked={backfillIncludeServicePlan}
+            onChange={(e) => setBackfillIncludeServicePlan(e.target.checked)}
+            className="w-3.5 h-3.5 accent-[#0F766E]"
+          />
+          รวมตัวชี้วัด Service Plan 4 สาขา (15 ตารางหลัก + เสริมความสมบูรณ์ข้ามปี)
+        </label>
+
+        {Object.keys(backfillProgress).length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2">
+            {Object.values(backfillProgress)
+              .sort((a, b) => b.fiscalYear.localeCompare(a.fiscalYear))
+              .map((item) => (
+                <div
+                  key={item.fiscalYear}
+                  className={`border rounded-lg px-3 py-2.5 text-xs space-y-1 ${
+                    item.status === 'done'
+                      ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                      : item.status === 'running'
+                        ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E]'
+                        : item.status === 'error'
+                          ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                          : 'bg-slate-50 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-semibold">
+                    <span className="font-mono">ปีงบฯ {item.fiscalYear}</span>
+                    {item.status === 'running' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {item.status === 'done' && <CheckCircle2 className="w-3.5 h-3.5" />}
+                  </div>
+                  <div className="text-[11px] leading-snug">{item.message}</div>
+                </div>
+              ))}
           </div>
         )}
       </div>

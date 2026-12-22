@@ -46,12 +46,13 @@ service cloud.firestore {
     // Entity validation blueprints (mirrored from firebase-blueprint.json)
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'organization', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'organization', 'role', 'unitHospcode', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && (!('organization' in data) || (data.organization is string && data.organization.size() <= 160))
         && data.role is string && data.role in ['admin', 'officer']
+        && (!('unitHospcode' in data) || (data.unitHospcode is string && data.unitHospcode.size() >= 1 && data.unitHospcode.size() <= 16 && data.unitHospcode.matches('^[a-zA-Z0-9_\\-]+$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -92,7 +93,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'snapshotDate', 'fiscalYear', 'periodLabel',
           'source', 'sourceLabel', 'districtMetrics', 'unitSummaries',
-          'note', 'createdAt', 'updatedAt'
+          'provinceMetrics', 'amphurSummaries', 'note', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.snapshotDate is string && data.snapshotDate.size() >= 8 && data.snapshotDate.size() <= 20 && data.snapshotDate.matches('^[0-9\\-]+$')
@@ -103,6 +104,8 @@ service cloud.firestore {
         && data.districtMetrics is map && data.districtMetrics.size() <= 40
         && data.unitSummaries is list && data.unitSummaries.size() <= 20
         && (data.unitSummaries.size() == 0 || data.unitSummaries[0] is map)
+        && (!('provinceMetrics' in data) || (data.provinceMetrics is map && data.provinceMetrics.size() <= 40))
+        && (!('amphurSummaries' in data) || (data.amphurSummaries is list && data.amphurSummaries.size() <= 30 && (data.amphurSummaries.size() == 0 || data.amphurSummaries[0] is map)))
         && (!('note' in data) || (data.note is string && data.note.size() <= 500))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -277,10 +280,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // 1. Private User Profiles (PII Isolated)
+    function isValidMetricSubmission(data) {
+      return data.keys().hasAll([
+          'ownerId', 'submitterName', 'hospcode', 'unitName', 'fiscalYear',
+          'kpiCode', 'kpiTitle', 'targetPop', 'resultCount', 'rate',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'submitterName', 'submitterEmail', 'hospcode', 'unitName', 'fiscalYear',
+          'kpiCode', 'kpiTitle', 'targetPop', 'resultCount', 'rate', 'note',
+          'status', 'reviewNote', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.submitterName is string && data.submitterName.size() >= 1 && data.submitterName.size() <= 120
+        && (!('submitterEmail' in data) || (data.submitterEmail is string && data.submitterEmail.size() <= 200))
+        && data.hospcode is string && data.hospcode.size() >= 1 && data.hospcode.size() <= 16 && data.hospcode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 120
+        && data.fiscalYear is string && data.fiscalYear.size() >= 4 && data.fiscalYear.size() <= 10
+        && data.kpiCode is string && data.kpiCode.size() >= 1 && data.kpiCode.size() <= 64 && data.kpiCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.kpiTitle is string && data.kpiTitle.size() >= 1 && data.kpiTitle.size() <= 200
+        && data.targetPop is number && data.targetPop >= 0 && data.targetPop <= 1000000
+        && data.resultCount is number && data.resultCount >= 0 && data.resultCount <= 1000000
+        && data.rate is number && data.rate >= 0 && data.rate <= 100000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 300))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 200))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. User Profiles (Owner Get/Create; Admin Roster List & Unit Reassignment)
     match /users/{userId} {
       allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if false;
+      allow list: if isAdmin();
       allow create: if isVerified() && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == userId
@@ -294,7 +328,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (incoming().role == existing().role || isAdmin())
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'organization', 'updatedAt', 'role']);
+        && (!('unitHospcode' in incoming()) || isAdmin() || !('unitHospcode' in existing()) || incoming().unitHospcode == existing().unitHospcode)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'organization', 'unitHospcode', 'updatedAt', 'role']);
       allow delete: if false;
     }
 
@@ -339,7 +374,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'periodLabel', 'sourceLabel', 'districtMetrics', 'unitSummaries', 'note', 'updatedAt'
+          'periodLabel', 'sourceLabel', 'districtMetrics', 'unitSummaries', 'provinceMetrics', 'amphurSummaries', 'note', 'updatedAt'
         ]);
       allow delete: if isValidId(snapshotId) && isAdmin();
     }
@@ -431,7 +466,7 @@ service cloud.firestore {
       allow delete: if isValidId(eventId) && isAdmin();
     }
 
-    // 8. Unit Remediation Action Plans (Admin Write, Verified Team Read-Only)
+    // 8. Unit Remediation Action Plans (Admin Full Write; Assigned Unit Officers Update Status & Notes Only)
     match /actionPlans/{planId} {
       allow get: if isValidId(planId) && isVerified();
       allow list: if isAdmin() || (isVerified() && resource.data.ownerId >= '');
@@ -443,17 +478,32 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidActionPlan(incoming())
         && isValidId(planId)
-        && isAdmin()
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'hospcode', 'unitName', 'kpiCode', 'kpiTitle',
-          'currentRate', 'targetPass', 'gapCount', 'direction', 'unitLabel',
-          'title', 'ownerName', 'dueDate', 'priority', 'status',
-          'fiscalYear', 'notes', 'linkedEventId', 'completedAt',
-          'telegramSentAt', 'updatedAt'
-        ]);
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hospcode', 'unitName', 'kpiCode', 'kpiTitle',
+              'currentRate', 'targetPass', 'gapCount', 'direction', 'unitLabel',
+              'title', 'ownerName', 'dueDate', 'priority', 'status',
+              'fiscalYear', 'notes', 'linkedEventId', 'completedAt',
+              'telegramSentAt', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            isVerified()
+            && incoming().hospcode == existing().hospcode
+            && incoming().kpiCode == existing().kpiCode
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'notes', 'completedAt', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.unitHospcode == existing().hospcode
+          )
+        );
       allow delete: if isValidId(planId) && isAdmin();
     }
 
@@ -478,6 +528,41 @@ service cloud.firestore {
           'location', 'attendees', 'summary', 'resolutions', 'status', 'updatedAt'
         ]);
       allow delete: if isValidId(minuteId) && isAdmin();
+    }
+
+    // 10. Unit KPI Metric Submissions (Assigned Unit Submit; Admin Review & Approval)
+    match /metricSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isVerified() && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(submissionId)
+        && isVerified()
+        && isOwnerIncoming(incoming())
+        && isValidMetricSubmission(incoming())
+        && incoming().status == 'pending'
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('reviewNote' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.unitHospcode == incoming().hospcode
+          )
+        );
+      allow update: if isValidMetricSubmission(incoming())
+        && isValidId(submissionId)
+        && isAdmin()
+        && incoming().ownerId == existing().ownerId
+        && incoming().hospcode == existing().hospcode
+        && incoming().kpiCode == existing().kpiCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewNote', 'reviewedBy', 'reviewedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(submissionId) && (isAdmin() || (isOwnerResource() && existing().status == 'pending'));
     }
   }
 }

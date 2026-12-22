@@ -10,6 +10,7 @@
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "organization": { "type": "string", "maxLength": 160 },
         "role": { "type": "string", "enum": ["admin", "officer"] },
+        "unitHospcode": { "type": "string", "minLength": 1, "maxLength": 16, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -64,6 +65,8 @@
         "sourceLabel": { "type": "string", "maxLength": 160 },
         "districtMetrics": { "type": "object" },
         "unitSummaries": { "type": "array" },
+        "provinceMetrics": { "type": "object" },
+        "amphurSummaries": { "type": "array" },
         "note": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -280,12 +283,52 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MetricSubmission": {
+      "title": "MetricSubmission",
+      "description": "Unit-submitted NCD KPI values awaiting district admin review and approval into snapshot data.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submitterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "submitterEmail": { "type": "string", "maxLength": 200 },
+        "hospcode": { "type": "string", "minLength": 1, "maxLength": 16, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unitName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "fiscalYear": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "kpiCode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kpiTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "targetPop": { "type": "number" },
+        "resultCount": { "type": "number" },
+        "rate": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 200 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "submitterName",
+        "hospcode",
+        "unitName",
+        "fiscalYear",
+        "kpiCode",
+        "kpiTitle",
+        "targetPop",
+        "resultCount",
+        "rate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile documents (strict owner-only access)."
+      "description": "User profile documents (strict owner get/create, admin roster list and unit reassignment)."
     },
     "/kpiTargets/{kpiId}": {
       "schema": { "$ref": "#/entities/KpiTarget" },
@@ -313,11 +356,15 @@
     },
     "/actionPlans/{planId}": {
       "schema": { "$ref": "#/entities/ActionPlan" },
-      "description": "Unit-level remediation plans linked to below-target KPIs and calendar events (admin write, verified team read-only)."
+      "description": "Unit-level remediation plans linked to below-target KPIs and calendar events (admin full write; assigned verified unit officers can update status and notes on their own unit plans)."
     },
     "/meetingMinutes/{minuteId}": {
       "schema": { "$ref": "#/entities/MeetingMinute" },
       "description": "Executive meeting minutes and resolutions convertible to Action Plans (admin write, verified team read-only)."
+    },
+    "/metricSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/MetricSubmission" },
+      "description": "Unit-submitted KPI metric entries awaiting admin approval into district snapshot."
     }
   }
 }

@@ -25,6 +25,7 @@ import {
   updateSnapshotMetrics,
 } from '../lib/firestore-service';
 import {
+  buildAmphurSummaries,
   buildBelowTargetTelegramAlert,
   computeDistrictMetricsFromUnits,
   computeKpiGapInfo,
@@ -263,6 +264,8 @@ export const ServicePlanView: React.FC<Props> = ({
         recordsUpdated?: number;
         parsedMetrics?: Record<string, MetricValue>;
         unitMetrics?: Record<string, Record<string, MetricValue>>;
+        provinceMetrics?: Record<string, MetricValue>;
+        amphurMetrics?: Record<string, Record<string, MetricValue>>;
         tableReports?: HdcTableReport[];
         message?: string;
         error?: string;
@@ -331,6 +334,15 @@ export const ServicePlanView: React.FC<Props> = ({
           ...(data.parsedMetrics || {}),
         };
 
+        const mergedProvince: Record<string, MetricValue> = {
+          ...(latestSnapshot.provinceMetrics || {}),
+          ...(data.provinceMetrics || {}),
+        };
+        const mergedAmphurs = buildAmphurSummaries(
+          data.amphurMetrics,
+          latestSnapshot.amphurSummaries
+        );
+
         await updateSnapshotMetrics(latestSnapshot.id, {
           periodLabel: latestSnapshot.periodLabel,
           sourceLabel: latestSnapshot.sourceLabel.includes('Service Plan')
@@ -338,6 +350,8 @@ export const ServicePlanView: React.FC<Props> = ({
             : `${latestSnapshot.sourceLabel} + Service Plan (HDC)`,
           districtMetrics: mergedDistrictMetrics,
           unitSummaries: mergedUnits,
+          provinceMetrics: Object.keys(mergedProvince).length > 0 ? mergedProvince : undefined,
+          amphurSummaries: mergedAmphurs,
           note: latestSnapshot.note,
         });
 
@@ -381,6 +395,11 @@ export const ServicePlanView: React.FC<Props> = ({
           sourceLabel: 'HDC Open Data (Service Plan จริง)',
           districtMetrics,
           unitSummaries,
+          provinceMetrics:
+            data.provinceMetrics && Object.keys(data.provinceMetrics).length > 0
+              ? data.provinceMetrics
+              : undefined,
+          amphurSummaries: buildAmphurSummaries(data.amphurMetrics, undefined),
           note: data.message || '',
         });
       }

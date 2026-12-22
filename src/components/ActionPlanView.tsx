@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   CalendarCheck2,
   Check,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
   createActionPlansBatchWithEvents,
   createActionPlanWithOptionalEvent,
   deleteActionPlanWithLinkedEvent,
+  updateActionPlanOfficerProgress,
   updateActionPlanWithCalendarSync,
 } from '../lib/firestore-service';
 import {
@@ -47,6 +49,8 @@ import {
 interface Props {
   uid: string;
   canEdit: boolean;
+  unitHospcode: string;
+  onAssignUnit: (hospcode: string) => Promise<void>;
   kpis: KpiTargetRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   actionPlans: ActionPlanRecord[];
@@ -81,6 +85,8 @@ function addDaysIso(days: number): string {
 export const ActionPlanView: React.FC<Props> = ({
   uid,
   canEdit,
+  unitHospcode,
+  onAssignUnit,
   kpis,
   latestSnapshot,
   actionPlans,
@@ -129,6 +135,19 @@ export const ActionPlanView: React.FC<Props> = ({
   const [confirmDeletePlan, setConfirmDeletePlan] = useState<ActionPlanRecord | null>(null);
   const [sendingTelegram, setSendingTelegram] = useState(false);
   const [sendingPlanId, setSendingPlanId] = useState<string | null>(null);
+
+  // Unit officer self-claim & progress update state
+  const [claimingHospcode, setClaimingHospcode] = useState<string>(DON_PHUT_UNITS[0].hospcode);
+  const [assigningUnit, setAssigningUnit] = useState(false);
+  const [officerPlan, setOfficerPlan] = useState<ActionPlanRecord | null>(null);
+  const [officerStatus, setOfficerStatus] = useState<ActionPlanStatus>('in_progress');
+  const [officerNotes, setOfficerNotes] = useState('');
+  const [savingOfficer, setSavingOfficer] = useState(false);
+
+  const assignedUnitMeta = useMemo(
+    () => DON_PHUT_UNITS.find((u) => u.hospcode === unitHospcode) || null,
+    [unitHospcode]
+  );
 
   const candidates = useMemo(
     () => extractBelowTargetCandidates(kpis, latestSnapshot, actionPlans, pullIncludeWarn),
@@ -417,6 +436,73 @@ export const ActionPlanView: React.FC<Props> = ({
     }
   };
 
+  const handleClaimUnit = async () => {
+    if (canEdit || unitHospcode || !claimingHospcode) return;
+    setAssigningUnit(true);
+    try {
+      await onAssignUnit(claimingHospcode);
+    } finally {
+      setAssigningUnit(false);
+    }
+  };
+
+  const handleOfficerQuickStatusChange = async (
+    plan: ActionPlanRecord,
+    nextStatus: ActionPlanStatus
+  ) => {
+    if (
+      canEdit ||
+      !unitHospcode ||
+      plan.hospcode !== unitHospcode ||
+      plan.status === 'cancelled' ||
+      nextStatus === 'cancelled' ||
+      plan.status === nextStatus
+    ) {
+      return;
+    }
+    setBusyPlanId(plan.id);
+    try {
+      await updateActionPlanOfficerProgress(plan, {
+        status: nextStatus,
+        notes: plan.notes || '',
+      });
+      await onRefresh();
+      onToast(
+        'success',
+        `อัปเดตสถานะงานของหน่วยเป็น "${ACTION_PLAN_STATUS_META[nextStatus].label}" แล้ว`
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'อัปเดตสถานะไม่สำเร็จ');
+    } finally {
+      setBusyPlanId(null);
+    }
+  };
+
+  const openOfficerProgressModal = (plan: ActionPlanRecord) => {
+    setOfficerPlan(plan);
+    setOfficerStatus(plan.status === 'cancelled' ? 'in_progress' : plan.status);
+    setOfficerNotes(plan.notes || '');
+  };
+
+  const handleSaveOfficerProgress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!officerPlan || canEdit || !unitHospcode || officerPlan.hospcode !== unitHospcode) return;
+    setSavingOfficer(true);
+    try {
+      await updateActionPlanOfficerProgress(officerPlan, {
+        status: officerStatus,
+        notes: officerNotes,
+      });
+      setOfficerPlan(null);
+      await onRefresh();
+      onToast('success', 'บันทึกสถานะและหมายเหตุผลการดำเนินงานของหน่วยเรียบร้อย');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'ไม่สามารถบันทึกผลการดำเนินงานได้');
+    } finally {
+      setSavingOfficer(false);
+    }
+  };
+
   const handleDeleteConfirmed = async () => {
     if (!canEdit || !confirmDeletePlan) return;
     setBusyPlanId(confirmDeletePlan.id);
@@ -517,13 +603,63 @@ export const ActionPlanView: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Read-only notice for non-admin verified team members */}
-      {!canEdit && (
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex items-center gap-2.5 text-sm text-slate-700">
-          <Eye className="w-4 h-4 text-[#0F766E] shrink-0" />
-          <span>
-            โหมดทีมงาน (ดูอย่างเดียว) — คุณสามารถติดตามสถานะแผนแก้ไขและกำหนดการของทั้ง 7 หน่วยบริการได้ โดยเฉพาะผู้ดูแลระบบหลัก คปสอ. เท่านั้นที่แก้ไขข้อมูลได้
-          </span>
+      {/* Officer Unit Assignment / Scoped Permissions Notice */}
+      {!canEdit && !unitHospcode && (
+        <div className="bg-[#F0FDFA] border border-[#99F6E4] rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Building2 className="w-5 h-5 text-[#0F766E] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-slate-900">
+                เลือกหน่วยบริการของคุณเพื่ออัปเดตสถานะแผนแก้ไขของหน่วยงาน
+              </div>
+              <p className="text-xs text-slate-600">
+                เมื่อยืนยันหน่วยบริการแล้ว คุณจะสามารถอัปเดตสถานะและหมายเหตุเฉพาะแผนแก้ไขของ รพ.สต. ตนเองได้ (ยืนยันได้ครั้งเดียว)
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              value={claimingHospcode}
+              onChange={(e) => setClaimingHospcode(e.target.value)}
+              disabled={assigningUnit}
+              aria-label="เลือกหน่วยบริการของฉัน"
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white text-slate-900"
+            >
+              {DON_PHUT_UNITS.map((u) => (
+                <option key={u.hospcode} value={u.hospcode}>
+                  {u.name} ({u.hospcode})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={assigningUnit}
+              onClick={() => void handleClaimUnit()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] disabled:opacity-50 whitespace-nowrap"
+            >
+              {assigningUnit && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              ยืนยันหน่วยบริการของฉัน
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!canEdit && unitHospcode && (
+        <div className="bg-white border border-[#99F6E4] rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-700">
+          <div className="flex items-center gap-2.5">
+            <Building2 className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <span>
+              สิทธิ์หน่วยบริการ: <strong className="text-slate-900">{assignedUnitMeta?.name || unitHospcode}</strong> — สามารถอัปเดตสถานะและหมายเหตุผลการดำเนินงานเฉพาะแผนของหน่วยตนเองได้ (หน่วยอื่นดูอย่างเดียว)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUnitFilter(unitFilter === unitHospcode ? 'all' : unitHospcode)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#0F766E] text-[#0F766E] font-medium hover:bg-[#F0FDFA] whitespace-nowrap self-start sm:self-auto"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            {unitFilter === unitHospcode ? 'แสดงทุกหน่วย' : 'กรองเฉพาะหน่วยฉัน'}
+          </button>
         </div>
       )}
 
@@ -909,8 +1045,8 @@ export const ActionPlanView: React.FC<Props> = ({
                     )}
                   </div>
 
-                  {/* Action Controls (Admin Only) */}
-                  {canEdit && (
+                  {/* Action Controls (Admin Full vs Assigned Unit Officer Status/Notes) */}
+                  {canEdit ? (
                     <div className="flex flex-wrap lg:flex-col items-center lg:items-end gap-2 shrink-0">
                       <select
                         disabled={isBusy}
@@ -959,7 +1095,32 @@ export const ActionPlanView: React.FC<Props> = ({
                         </button>
                       </div>
                     </div>
-                  )}
+                  ) : unitHospcode && plan.hospcode === unitHospcode && plan.status !== 'cancelled' ? (
+                    <div className="flex flex-wrap lg:flex-col items-center lg:items-end gap-2 shrink-0">
+                      <select
+                        disabled={isBusy}
+                        value={plan.status}
+                        onChange={(e) =>
+                          void handleOfficerQuickStatusChange(plan, e.target.value as ActionPlanStatus)
+                        }
+                        className="px-2.5 py-1.5 text-xs border border-[#0F766E] rounded-lg bg-[#F0FDFA] text-[#0F766E] font-medium disabled:opacity-50"
+                        aria-label="อัปเดตสถานะงานของหน่วย"
+                      >
+                        <option value="open">รอดำเนินการ</option>
+                        <option value="in_progress">กำลังดำเนินการ</option>
+                        <option value="done">เสร็จสิ้น</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => openOfficerProgressModal(plan)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-[#0F766E]" />
+                        อัปเดตผล / หมายเหตุ
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </article>
             );
@@ -1169,6 +1330,78 @@ export const ActionPlanView: React.FC<Props> = ({
                 ยืนยันลบ
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Officer Status & Notes Update Modal */}
+      {!canEdit && officerPlan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">อัปเดตผลการดำเนินงานหน่วยบริการ</h2>
+                <p className="text-xs text-slate-500 mt-0.5">{officerPlan.unitName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOfficerPlan(null)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+                aria-label="ปิดหน้าต่าง"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveOfficerProgress(e)} className="p-5 space-y-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-1">
+                <div className="font-semibold text-slate-900">{officerPlan.title}</div>
+                <div className="text-slate-600">ตัวชี้วัด: {officerPlan.kpiTitle}</div>
+              </div>
+
+              <label className="block text-xs">
+                <span className="font-medium text-slate-700">สถานะการดำเนินงาน *</span>
+                <select
+                  value={officerStatus}
+                  onChange={(e) => setOfficerStatus(e.target.value as ActionPlanStatus)}
+                  className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-xs"
+                >
+                  <option value="open">รอดำเนินการ</option>
+                  <option value="in_progress">กำลังดำเนินการ</option>
+                  <option value="done">เสร็จสิ้นแล้ว</option>
+                </select>
+              </label>
+
+              <label className="block text-xs">
+                <span className="font-medium text-slate-700">หมายเหตุความก้าวหน้า / ผลการลงพื้นที่ / ปัญหาอุปสรรค</span>
+                <textarea
+                  rows={4}
+                  maxLength={500}
+                  value={officerNotes}
+                  onChange={(e) => setOfficerNotes(e.target.value)}
+                  placeholder="ระบุความคืบหน้า เช่น ลงคัดกรองเพิ่มแล้ว 35 ราย เหลือนัดตรวจซ้ำสัปดาห์หน้า"
+                  className="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+              </label>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOfficerPlan(null)}
+                  className="px-4 py-2 border border-slate-300 text-xs font-medium text-slate-700 rounded-lg hover:bg-slate-50"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingOfficer}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] disabled:opacity-50"
+                >
+                  {savingOfficer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  บันทึกผลการดำเนินงาน
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -16,19 +17,25 @@ import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   buildStarterBaselineSnapshots,
+  computeDistrictMetricsFromUnits,
   DEFAULT_APP_SETTING,
   DEFAULT_KPI_DEFINITIONS,
   DEFAULT_SERVICE_PLAN_KPI_DEFINITIONS,
+  DON_PHUT_UNITS,
   isServicePlanGroup,
   type ActionPlanRecord,
+  type AmphurBenchmarkSummary,
   type AppSettingRecord,
   type CalendarEventRecord,
   type KpiGroup,
   type KpiTargetRecord,
   type MeetingMinuteRecord,
   type MeetingResolutionItem,
+  type MetricSubmissionRecord,
+  type MetricValue,
   type NcdSnapshotRecord,
   type SyncLogRecord,
+  type UnitSnapshotSummary,
   type WeeklyReportRecord,
 } from './ncd-domain';
 
@@ -50,25 +57,77 @@ function toTimestampMs(val: unknown): number | undefined {
   return undefined;
 }
 
-export async function ensureUserProfile(user: User): Promise<void> {
+export interface UserProfileRecord {
+  uid: string;
+  displayName: string;
+  email: string;
+  organization: string;
+  role: 'admin' | 'officer';
+  unitHospcode?: string;
+}
+
+export async function ensureUserProfile(user: User): Promise<UserProfileRecord | null> {
   const path = `users/${user.uid}`;
   try {
     const ref = doc(db, 'users', user.uid);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
-      const role = isAdminAccount(user) ? 'admin' : 'officer';
+      const role: 'admin' | 'officer' = isAdminAccount(user) ? 'admin' : 'officer';
+      const displayName = (user.displayName || user.email?.split('@')[0] || 'เจ้าหน้าที่ NCDs').slice(0, 120);
+      const email = (user.email || '').slice(0, 200);
+      const organization = 'คปสอ. ดอนพุด จ.สระบุรี';
       await setDoc(ref, {
         uid: user.uid,
-        displayName: (user.displayName || user.email?.split('@')[0] || 'เจ้าหน้าที่ NCDs').slice(0, 120),
-        email: (user.email || '').slice(0, 200),
-        organization: 'คปสอ. ดอนพุด จ.สระบุรี',
+        displayName,
+        email,
+        organization,
         role,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      return { uid: user.uid, displayName, email, organization, role };
     }
+    const data = snap.data();
+    return {
+      uid: user.uid,
+      displayName: String(data.displayName || user.displayName || 'เจ้าหน้าที่ NCDs'),
+      email: String(data.email || user.email || ''),
+      organization: String(data.organization || 'คปสอ. ดอนพุด จ.สระบุรี'),
+      role: data.role === 'admin' ? 'admin' : 'officer',
+      unitHospcode: typeof data.unitHospcode === 'string' && data.unitHospcode.trim() ? data.unitHospcode.trim() : undefined,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+    return null;
+  }
+}
+
+export async function assignUserUnitHospcode(uid: string, hospcode: string): Promise<void> {
+  const cleanCode = hospcode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      unitHospcode: cleanCode,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminUpdateUserUnitHospcode(
+  targetUid: string,
+  hospcode: string | null
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    const cleanCode = hospcode ? hospcode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) : '';
+    await updateDoc(doc(db, 'users', targetUid), {
+      unitHospcode: cleanCode ? cleanCode : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -84,6 +143,8 @@ export async function loadAllWorkspaceData(
   calendarEvents: CalendarEventRecord[];
   actionPlans: ActionPlanRecord[];
   meetingMinutes: MeetingMinuteRecord[];
+  metricSubmissions: MetricSubmissionRecord[];
+  teamUsers: UserProfileRecord[];
 }> {
   // Fetch KPI targets (shared district read-only for verified team members)
   const kpiPath = 'kpiTargets';
@@ -117,6 +178,13 @@ export async function loadAllWorkspaceData(
           sourceLabel: data.sourceLabel,
           districtMetrics: data.districtMetrics || {},
           unitSummaries: data.unitSummaries || [],
+          provinceMetrics:
+            data.provinceMetrics && typeof data.provinceMetrics === 'object'
+              ? (data.provinceMetrics as Record<string, MetricValue>)
+              : undefined,
+          amphurSummaries: Array.isArray(data.amphurSummaries)
+            ? (data.amphurSummaries as AmphurBenchmarkSummary[])
+            : undefined,
           note: data.note,
           createdAtMs: toTimestampMs(data.createdAt),
         } as NcdSnapshotRecord;
@@ -317,7 +385,87 @@ export async function loadAllWorkspaceData(
     handleFirestoreError(error, OperationType.LIST, minPath);
   }
 
-  return { kpis, snapshots, reports, syncLogs, settings, calendarEvents, actionPlans, meetingMinutes };
+  // Fetch unit metric submissions (all for admin; own submissions only for officers)
+  const subPath = 'metricSubmissions';
+  let metricSubmissions: MetricSubmissionRecord[] = [];
+  try {
+    const q = isAdminUser
+      ? query(collection(db, subPath), limit(150))
+      : query(collection(db, subPath), where('ownerId', '==', uid), limit(100));
+    const snap = await getDocs(q);
+    metricSubmissions = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: data.ownerId,
+          submitterName: data.submitterName || '',
+          submitterEmail: data.submitterEmail || '',
+          hospcode: data.hospcode,
+          unitName: data.unitName || '',
+          fiscalYear: data.fiscalYear,
+          kpiCode: data.kpiCode,
+          kpiTitle: data.kpiTitle || '',
+          targetPop: Number(data.targetPop ?? 0),
+          resultCount: Number(data.resultCount ?? 0),
+          rate: Number(data.rate ?? 0),
+          note: data.note || '',
+          status:
+            data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending',
+          reviewNote: data.reviewNote || '',
+          reviewedBy: data.reviewedBy || '',
+          reviewedAt: data.reviewedAt || '',
+          createdAtMs: toTimestampMs(data.createdAt),
+        } as MetricSubmissionRecord;
+      })
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, subPath);
+  }
+
+  // Fetch team user profiles (admin only)
+  let teamUsers: UserProfileRecord[] = [];
+  if (isAdminUser) {
+    const usersPath = 'users';
+    try {
+      const q = query(collection(db, usersPath), limit(100));
+      const snap = await getDocs(q);
+      teamUsers = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            uid: String(data.uid || d.id),
+            displayName: String(data.displayName || 'เจ้าหน้าที่ NCDs'),
+            email: String(data.email || ''),
+            organization: String(data.organization || 'คปสอ. ดอนพุด จ.สระบุรี'),
+            role: data.role === 'admin' ? 'admin' : 'officer',
+            unitHospcode:
+              typeof data.unitHospcode === 'string' && data.unitHospcode.trim()
+                ? data.unitHospcode.trim()
+                : undefined,
+          } as UserProfileRecord;
+        })
+        .sort((a, b) => {
+          if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+          return a.displayName.localeCompare(b.displayName);
+        });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, usersPath);
+    }
+  }
+
+  return {
+    kpis,
+    snapshots,
+    reports,
+    syncLogs,
+    settings,
+    calendarEvents,
+    actionPlans,
+    meetingMinutes,
+    metricSubmissions,
+    teamUsers,
+  };
 }
 
 // Re-export helper so callers can derive linked event category consistently
@@ -506,10 +654,12 @@ export async function createSnapshotRecord(
   uid: string,
   data: Omit<NcdSnapshotRecord, 'id' | 'ownerId' | 'createdAtMs'>
 ): Promise<string> {
-  const docId = `${safeIdPrefix(uid)}_snap_${Date.now()}`;
+  const fySafe = data.fiscalYear.replace(/[^0-9]/g, '').slice(0, 6) || 'fy';
+  const rand = Math.floor(Math.random() * 1000);
+  const docId = `${safeIdPrefix(uid)}_snap_${fySafe}_${Date.now()}_${rand}`;
   const path = `snapshots/${docId}`;
   try {
-    await setDoc(doc(db, 'snapshots', docId), {
+    const payload: Record<string, unknown> = {
       ownerId: uid,
       snapshotDate: data.snapshotDate,
       fiscalYear: data.fiscalYear.slice(0, 10),
@@ -521,7 +671,14 @@ export async function createSnapshotRecord(
       note: (data.note || '').slice(0, 500),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (data.provinceMetrics && Object.keys(data.provinceMetrics).length > 0) {
+      payload.provinceMetrics = data.provinceMetrics;
+    }
+    if (data.amphurSummaries && data.amphurSummaries.length > 0) {
+      payload.amphurSummaries = data.amphurSummaries.slice(0, 30);
+    }
+    await setDoc(doc(db, 'snapshots', docId), payload);
     return docId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -532,19 +689,26 @@ export async function updateSnapshotMetrics(
   snapshotId: string,
   data: Pick<
     NcdSnapshotRecord,
-    'periodLabel' | 'sourceLabel' | 'districtMetrics' | 'unitSummaries' | 'note'
+    'periodLabel' | 'sourceLabel' | 'districtMetrics' | 'unitSummaries' | 'provinceMetrics' | 'amphurSummaries' | 'note'
   >
 ): Promise<void> {
   const path = `snapshots/${snapshotId}`;
   try {
-    await updateDoc(doc(db, 'snapshots', snapshotId), {
+    const payload: Record<string, unknown> = {
       periodLabel: data.periodLabel.slice(0, 80),
       sourceLabel: data.sourceLabel.slice(0, 160),
       districtMetrics: data.districtMetrics,
       unitSummaries: data.unitSummaries.slice(0, 20),
       note: (data.note || '').slice(0, 500),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (data.provinceMetrics && Object.keys(data.provinceMetrics).length > 0) {
+      payload.provinceMetrics = data.provinceMetrics;
+    }
+    if (data.amphurSummaries && data.amphurSummaries.length > 0) {
+      payload.amphurSummaries = data.amphurSummaries.slice(0, 30);
+    }
+    await updateDoc(doc(db, 'snapshots', snapshotId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -931,6 +1095,27 @@ export async function updateActionPlanWithCalendarSync(
   }
 }
 
+export async function updateActionPlanOfficerProgress(
+  plan: ActionPlanRecord,
+  patch: {
+    status: ActionPlanRecord['status'];
+    notes: string;
+  }
+): Promise<void> {
+  const path = `actionPlans/${plan.id}`;
+  try {
+    await updateDoc(doc(db, 'actionPlans', plan.id), {
+      status: patch.status,
+      notes: patch.notes.trim().slice(0, 500),
+      completedAt:
+        patch.status === 'done' ? plan.completedAt || new Date().toISOString() : '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteActionPlanWithLinkedEvent(plan: ActionPlanRecord): Promise<void> {
   const path = `actionPlans/${plan.id}`;
   try {
@@ -1044,4 +1229,160 @@ export async function convertResolutionToActionPlan(
   await updateMeetingMinute(minute.id, { resolutions: nextResolutions });
   return planId;
 }
+
+export async function submitUnitMetricEntry(
+  uid: string,
+  profile: Pick<UserProfileRecord, 'displayName' | 'email'>,
+  payload: {
+    hospcode: string;
+    unitName: string;
+    fiscalYear: string;
+    kpiCode: string;
+    kpiTitle: string;
+    targetPop: number;
+    resultCount: number;
+    rate: number;
+    note?: string;
+  }
+): Promise<string> {
+  const docId = `${safeIdPrefix(uid)}_sub_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const path = `metricSubmissions/${docId}`;
+  try {
+    await setDoc(doc(db, 'metricSubmissions', docId), {
+      ownerId: uid,
+      submitterName: (profile.displayName || 'เจ้าหน้าที่ รพ.สต.').trim().slice(0, 120),
+      submitterEmail: (profile.email || '').trim().slice(0, 200),
+      hospcode: payload.hospcode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16),
+      unitName: payload.unitName.trim().slice(0, 120),
+      fiscalYear: payload.fiscalYear.trim().slice(0, 10),
+      kpiCode: payload.kpiCode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+      kpiTitle: payload.kpiTitle.trim().slice(0, 200),
+      targetPop: Math.max(0, Math.min(1000000, Math.round(Number(payload.targetPop) || 0))),
+      resultCount: Math.max(0, Math.min(1000000, Math.round(Number(payload.resultCount) || 0))),
+      rate: Math.max(0, Math.min(100000, Number(Number(payload.rate || 0).toFixed(2)))),
+      note: (payload.note || '').trim().slice(0, 500),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function reviewMetricSubmission(
+  adminUid: string,
+  adminEmail: string,
+  submission: MetricSubmissionRecord,
+  decision: 'approved' | 'rejected',
+  reviewNote: string,
+  targetSnapshot: NcdSnapshotRecord | null,
+  kpis: KpiTargetRecord[]
+): Promise<void> {
+  const path = `metricSubmissions/${submission.id}`;
+  try {
+    if (decision === 'approved') {
+      const metricValue: MetricValue = {
+        targetPop: Math.max(0, Math.round(submission.targetPop)),
+        resultCount: Math.max(0, Math.round(submission.resultCount)),
+        rate: Number(submission.rate.toFixed(2)),
+      };
+      const kpiCodes = kpis.map((k) => k.code);
+      if (!kpiCodes.includes(submission.kpiCode)) {
+        kpiCodes.push(submission.kpiCode);
+      }
+
+      if (targetSnapshot) {
+        const unitMap = new Map<string, UnitSnapshotSummary>();
+        for (const u of DON_PHUT_UNITS) {
+          const prev = targetSnapshot.unitSummaries.find((s) => s.hospcode === u.hospcode);
+          unitMap.set(u.hospcode, {
+            hospcode: u.hospcode,
+            name: prev?.name || u.name,
+            tambon: prev?.tambon || u.tambon,
+            metrics: { ...(prev?.metrics || {}) },
+          });
+        }
+        for (const existingUnit of targetSnapshot.unitSummaries) {
+          if (!unitMap.has(existingUnit.hospcode)) {
+            unitMap.set(existingUnit.hospcode, {
+              ...existingUnit,
+              metrics: { ...existingUnit.metrics },
+            });
+          }
+        }
+        const unitTarget = unitMap.get(submission.hospcode) || {
+          hospcode: submission.hospcode,
+          name: submission.unitName,
+          tambon: '-',
+          metrics: {},
+        };
+        unitTarget.metrics[submission.kpiCode] = metricValue;
+        unitMap.set(submission.hospcode, unitTarget);
+
+        const nextUnits = Array.from(unitMap.values()).slice(0, 20);
+        const computedDistrict = computeDistrictMetricsFromUnits(nextUnits, kpiCodes);
+        const mergedDistrict: Record<string, MetricValue> = {
+          ...targetSnapshot.districtMetrics,
+          ...computedDistrict,
+        };
+
+        await updateSnapshotMetrics(targetSnapshot.id, {
+          periodLabel: targetSnapshot.periodLabel,
+          sourceLabel: targetSnapshot.sourceLabel.includes('หน่วยบริการส่งยอด')
+            ? targetSnapshot.sourceLabel
+            : `${targetSnapshot.sourceLabel} + หน่วยบริการส่งยอด`,
+          districtMetrics: mergedDistrict,
+          unitSummaries: nextUnits,
+          provinceMetrics: targetSnapshot.provinceMetrics,
+          amphurSummaries: targetSnapshot.amphurSummaries,
+          note: `อนุมัติยอด ${submission.unitName} (${submission.kpiCode}: ${metricValue.rate})`,
+        });
+      } else {
+        const unitSummaries: UnitSnapshotSummary[] = DON_PHUT_UNITS.map((u) => ({
+          hospcode: u.hospcode,
+          name: u.name,
+          tambon: u.tambon,
+          metrics:
+            u.hospcode === submission.hospcode
+              ? { [submission.kpiCode]: metricValue }
+              : {},
+        }));
+        const districtMetrics = computeDistrictMetricsFromUnits(unitSummaries, kpiCodes);
+        const today = new Date().toISOString().slice(0, 10);
+        await createSnapshotRecord(adminUid, {
+          snapshotDate: today,
+          fiscalYear: submission.fiscalYear,
+          periodLabel: `ยอดรับรองจากหน่วยบริการ (${today})`,
+          source: 'csv_import',
+          sourceLabel: 'รพ.สต. ส่งยอดและแอดมินอนุมัติ',
+          districtMetrics,
+          unitSummaries,
+          note: `สร้างจากยอดอนุมัติ ${submission.unitName} (${submission.kpiCode})`,
+        });
+      }
+    }
+
+    await updateDoc(doc(db, 'metricSubmissions', submission.id), {
+      status: decision,
+      reviewNote: reviewNote.trim().slice(0, 300),
+      reviewedBy: adminEmail.slice(0, 200),
+      reviewedAt: new Date().toISOString().slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMetricSubmission(submissionId: string): Promise<void> {
+  const path = `metricSubmissions/${submissionId}`;
+  try {
+    await deleteDoc(doc(db, 'metricSubmissions', submissionId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

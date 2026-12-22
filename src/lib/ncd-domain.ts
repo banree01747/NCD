@@ -136,6 +136,12 @@ export interface UnitSnapshotSummary {
   metrics: Record<string, MetricValue>;
 }
 
+export interface AmphurBenchmarkSummary {
+  amphurCode: string;
+  amphurName: string;
+  metrics: Record<string, MetricValue>;
+}
+
 export interface NcdSnapshotRecord {
   id: string;
   ownerId: string;
@@ -146,6 +152,8 @@ export interface NcdSnapshotRecord {
   sourceLabel: string;
   districtMetrics: Record<string, MetricValue>;
   unitSummaries: UnitSnapshotSummary[];
+  provinceMetrics?: Record<string, MetricValue>;
+  amphurSummaries?: AmphurBenchmarkSummary[];
   note?: string;
   createdAtMs?: number;
 }
@@ -1280,6 +1288,80 @@ export function getCumulativeQuarterTarget(
   return Number((targetPass * factor).toFixed(1));
 }
 
+// ---------- Saraburi Province 13 Amphurs (MOPH Changwat Code 19) ----------
 
+export const SARABURI_AMPHURS: Array<{ amphurCode: string; amphurName: string }> = [
+  { amphurCode: '1901', amphurName: 'อ.เมืองสระบุรี' },
+  { amphurCode: '1902', amphurName: 'อ.แก่งคอย' },
+  { amphurCode: '1903', amphurName: 'อ.หนองแค' },
+  { amphurCode: '1904', amphurName: 'อ.วิหารแดง' },
+  { amphurCode: '1905', amphurName: 'อ.หนองแซง' },
+  { amphurCode: '1906', amphurName: 'อ.บ้านหมอ' },
+  { amphurCode: '1907', amphurName: 'อ.ดอนพุด' },
+  { amphurCode: '1908', amphurName: 'อ.หนองโดน' },
+  { amphurCode: '1909', amphurName: 'อ.พระพุทธบาท' },
+  { amphurCode: '1910', amphurName: 'อ.เสาไห้' },
+  { amphurCode: '1911', amphurName: 'อ.มวกเหล็ก' },
+  { amphurCode: '1912', amphurName: 'อ.วังม่วง' },
+  { amphurCode: '1913', amphurName: 'อ.เฉลิมพระเกียรติ' },
+];
 
+export type MetricSubmissionStatus = 'pending' | 'approved' | 'rejected';
 
+export interface MetricSubmissionRecord {
+  id: string;
+  ownerId: string;
+  submitterName: string;
+  submitterEmail?: string;
+  hospcode: string;
+  unitName: string;
+  fiscalYear: string;
+  kpiCode: string;
+  kpiTitle: string;
+  targetPop: number;
+  resultCount: number;
+  rate: number;
+  note?: string;
+  status: MetricSubmissionStatus;
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAtMs?: number;
+}
+
+export function buildAmphurSummaries(
+  amphurMetrics: Record<string, Record<string, MetricValue>> | undefined,
+  prevAmphurs: AmphurBenchmarkSummary[] | undefined
+): AmphurBenchmarkSummary[] | undefined {
+  const hasFresh = Boolean(amphurMetrics && Object.keys(amphurMetrics).length > 0);
+  const hasPrev = Boolean(prevAmphurs && prevAmphurs.length > 0);
+  if (!hasFresh && !hasPrev) return undefined;
+
+  const prevMap = new Map<string, AmphurBenchmarkSummary>(
+    (prevAmphurs || []).map((a) => [a.amphurCode, a])
+  );
+  const knownCodes = new Set(SARABURI_AMPHURS.map((a) => a.amphurCode));
+  const extraCodes = Object.keys(amphurMetrics || {}).filter((c) => !knownCodes.has(c));
+
+  const out: AmphurBenchmarkSummary[] = SARABURI_AMPHURS.map((a) => ({
+    amphurCode: a.amphurCode,
+    amphurName: a.amphurName,
+    metrics: {
+      ...(prevMap.get(a.amphurCode)?.metrics || {}),
+      ...(amphurMetrics?.[a.amphurCode] || {}),
+    },
+  }));
+
+  for (const code of extraCodes) {
+    out.push({
+      amphurCode: code,
+      amphurName: prevMap.get(code)?.amphurName || `อ.${code}`,
+      metrics: {
+        ...(prevMap.get(code)?.metrics || {}),
+        ...(amphurMetrics?.[code] || {}),
+      },
+    });
+  }
+
+  return out.slice(0, 30);
+}
