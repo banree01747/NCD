@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { ArrowDownRight, ArrowUpRight, Minus, Search } from 'lucide-react';
 import {
+  computeKpiGapInfo,
   DON_PHUT_UNITS,
   evaluateKpiStatus,
   formatThaiDate,
@@ -56,6 +57,7 @@ export const OverviewView: React.FC<Props> = ({
   const [groupFilter, setGroupFilter] = useState<'all' | KpiGroup>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | KpiStatus>('all');
   const [tambonFilter, setTambonFilter] = useState<string>('all');
+  const [selectedHospcode, setSelectedHospcode] = useState<string>('all');
   const [selectedKpiCode, setSelectedKpiCode] = useState<string>('dm_screen');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -63,6 +65,60 @@ export const OverviewView: React.FC<Props> = ({
     () => kpis.find((k) => k.code === selectedKpiCode) || kpis[0] || null,
     [kpis, selectedKpiCode]
   );
+
+  const unitOptions = useMemo(() => {
+    const map = new Map(
+      DON_PHUT_UNITS.map((u) => [
+        u.hospcode,
+        { hospcode: u.hospcode, name: u.name, shortName: u.shortName, tambon: u.tambon },
+      ])
+    );
+    for (const u of latestSnapshot?.unitSummaries || []) {
+      if (!map.has(u.hospcode)) {
+        map.set(u.hospcode, {
+          hospcode: u.hospcode,
+          name: u.name,
+          shortName: u.name,
+          tambon: u.tambon,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [latestSnapshot]);
+
+  const selectedUnit = useMemo(
+    () =>
+      selectedHospcode === 'all'
+        ? null
+        : unitOptions.find((u) => u.hospcode === selectedHospcode) || null,
+    [selectedHospcode, unitOptions]
+  );
+
+  const activeMetricsMap = useMemo(() => {
+    if (!latestSnapshot) return {};
+    if (selectedHospcode === 'all') return latestSnapshot.districtMetrics;
+    return (
+      latestSnapshot.unitSummaries.find((u) => u.hospcode === selectedHospcode)?.metrics || {}
+    );
+  }, [latestSnapshot, selectedHospcode]);
+
+  const prevMetricsMap = useMemo(() => {
+    if (!prevSnapshot) return null;
+    if (selectedHospcode === 'all') return prevSnapshot.districtMetrics;
+    return (
+      prevSnapshot.unitSummaries.find((u) => u.hospcode === selectedHospcode)?.metrics || null
+    );
+  }, [prevSnapshot, selectedHospcode]);
+
+  const handleSelectUnit = (hospcode: string) => {
+    setSelectedHospcode(hospcode);
+    if (hospcode !== 'all' && tambonFilter !== 'all') {
+      const unit = unitOptions.find((u) => u.hospcode === hospcode);
+      if (unit && unit.tambon !== tambonFilter) {
+        setTambonFilter('all');
+      }
+    }
+  };
 
   const tambons = useMemo(
     () => Array.from(new Set(DON_PHUT_UNITS.map((u) => u.tambon))),
@@ -75,7 +131,7 @@ export const OverviewView: React.FC<Props> = ({
     let warn = 0;
     let below = 0;
     for (const kpi of kpis) {
-      const m = latestSnapshot.districtMetrics[kpi.code];
+      const m = activeMetricsMap[kpi.code];
       if (!m) continue;
       const status = evaluateKpiStatus(m.rate, kpi.targetPass, kpi.targetWarn, kpi.direction);
       if (status === 'pass') pass += 1;
@@ -83,20 +139,20 @@ export const OverviewView: React.FC<Props> = ({
       else below += 1;
     }
     return { pass, warn, below, total: kpis.length };
-  }, [kpis, latestSnapshot]);
+  }, [kpis, latestSnapshot, activeMetricsMap]);
 
   const groupCards = useMemo(() => {
     const groups: KpiGroup[] = ['screening', 'control', 'cvd_ckd', 'incidence_mortality'];
     return groups.map((g) => {
       const items = kpis.filter((k) => k.group === g);
       const first = items[0];
-      const metric = first && latestSnapshot ? latestSnapshot.districtMetrics[first.code] : null;
-      const prevMetric = first && prevSnapshot ? prevSnapshot.districtMetrics[first.code] : null;
+      const metric = first && latestSnapshot ? activeMetricsMap[first.code] : null;
+      const prevMetric = first && prevMetricsMap ? prevMetricsMap[first.code] : null;
       const delta =
         metric && prevMetric ? Number((metric.rate - prevMetric.rate).toFixed(2)) : null;
       const passCount = latestSnapshot
         ? items.filter((k) => {
-            const m = latestSnapshot.districtMetrics[k.code];
+            const m = activeMetricsMap[k.code];
             return m && evaluateKpiStatus(m.rate, k.targetPass, k.targetWarn, k.direction) === 'pass';
           }).length
         : 0;
@@ -115,7 +171,7 @@ export const OverviewView: React.FC<Props> = ({
         status,
       };
     });
-  }, [kpis, latestSnapshot, prevSnapshot]);
+  }, [kpis, latestSnapshot, activeMetricsMap, prevMetricsMap]);
 
   const unitChartData = useMemo(() => {
     if (!latestSnapshot || !activeKpi) return [];
@@ -131,6 +187,7 @@ export const OverviewView: React.FC<Props> = ({
           activeKpi.direction
         );
         const unitMeta = DON_PHUT_UNITS.find((d) => d.hospcode === u.hospcode);
+        const gap = computeKpiGapInfo(m, activeKpi);
         return {
           hospcode: u.hospcode,
           name: unitMeta?.shortName || u.name,
@@ -139,6 +196,7 @@ export const OverviewView: React.FC<Props> = ({
           rate,
           targetPop: m?.targetPop ?? 0,
           resultCount: m?.resultCount ?? 0,
+          gapLabel: gap?.label || '-',
           status,
         };
       });
@@ -148,7 +206,7 @@ export const OverviewView: React.FC<Props> = ({
     const q = searchQuery.trim().toLowerCase();
     return kpis.filter((kpi) => {
       if (groupFilter !== 'all' && kpi.group !== groupFilter) return false;
-      const m = latestSnapshot?.districtMetrics[kpi.code];
+      const m = activeMetricsMap[kpi.code];
       const status = m
         ? evaluateKpiStatus(m.rate, kpi.targetPass, kpi.targetWarn, kpi.direction)
         : null;
@@ -163,7 +221,7 @@ export const OverviewView: React.FC<Props> = ({
       }
       return true;
     });
-  }, [kpis, groupFilter, statusFilter, searchQuery, latestSnapshot]);
+  }, [kpis, groupFilter, statusFilter, searchQuery, activeMetricsMap]);
 
   if (!latestSnapshot) {
     return (
@@ -195,13 +253,25 @@ export const OverviewView: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      {/* Contextual summary line (zero-pill unboxed metadata) */}
-      <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-slate-200 pb-4">
+      {/* Contextual summary line + Unit scope selector (zero-pill unboxed metadata) */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
-            ภาพรวมสถานการณ์ NCDs คปสอ. ดอนพุด
+            {selectedUnit
+              ? `ภาพรวมสถานการณ์ NCDs · ${selectedUnit.name}`
+              : 'ภาพรวมสถานการณ์ NCDs คปสอ. ดอนพุด'}
           </h2>
           <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            {selectedUnit && (
+              <>
+                <span className="font-mono text-[#0F766E] font-medium">
+                  รหัส {selectedUnit.hospcode}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>ตำบล{selectedUnit.tambon}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span>{latestSnapshot.periodLabel}</span>
             <span aria-hidden="true">·</span>
             <span>ข้อมูล ณ {formatThaiDate(latestSnapshot.snapshotDate)}</span>
@@ -211,16 +281,46 @@ export const OverviewView: React.FC<Props> = ({
             <span className="font-mono tabular-nums">ปีงบฯ {latestSnapshot.fiscalYear}</span>
           </p>
         </div>
-        <div className="flex items-center gap-5 text-xs tabular-nums">
-          <span className="text-[#15803D] font-medium">
-            ผ่านเกณฑ์ <span className="font-mono text-sm ml-1">{summaryCounts.pass}</span>
-          </span>
-          <span className="text-[#B45309] font-medium">
-            เฝ้าระวัง <span className="font-mono text-sm ml-1">{summaryCounts.warn}</span>
-          </span>
-          <span className="text-[#B91C1C] font-medium">
-            ต่ำกว่าเกณฑ์ <span className="font-mono text-sm ml-1">{summaryCounts.below}</span>
-          </span>
+
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-4 text-xs tabular-nums">
+            <span className="text-[#15803D] font-medium whitespace-nowrap">
+              ผ่านเกณฑ์ <span className="font-mono text-sm ml-1">{summaryCounts.pass}</span>
+            </span>
+            <span className="text-[#B45309] font-medium whitespace-nowrap">
+              เฝ้าระวัง <span className="font-mono text-sm ml-1">{summaryCounts.warn}</span>
+            </span>
+            <span className="text-[#B91C1C] font-medium whitespace-nowrap">
+              ต่ำกว่าเกณฑ์ <span className="font-mono text-sm ml-1">{summaryCounts.below}</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedHospcode}
+              onChange={(e) => handleSelectUnit(e.target.value)}
+              className="text-xs font-medium border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="เลือกดูข้อมูลเฉพาะรายหน่วยบริการ"
+            >
+              <option value="all">
+                ทุกหน่วยบริการ · ภาพรวมอำเภอ ({unitOptions.length} แห่ง)
+              </option>
+              {unitOptions.map((u) => (
+                <option key={u.hospcode} value={u.hospcode}>
+                  {u.hospcode} · {u.name} (ต.{u.tambon})
+                </option>
+              ))}
+            </select>
+            {selectedHospcode !== 'all' && (
+              <button
+                type="button"
+                onClick={() => handleSelectUnit('all')}
+                className="px-3 py-2 border border-slate-300 bg-white text-xs font-medium text-slate-700 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                ดูภาพรวมอำเภอ
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -301,10 +401,20 @@ export const OverviewView: React.FC<Props> = ({
               เปรียบเทียบผลงานรายหน่วยบริการเทียบเกณฑ์เป้าหมาย
             </h3>
             {activeKpi && (
-              <p className="text-xs text-slate-500 mt-0.5">
-                {activeKpi.titleTh} · เป้าหมาย {activeKpi.direction === 'higher_better' ? '≥' : '≤'}{' '}
-                <span className="font-mono tabular-nums">{activeKpi.targetPass}</span>{' '}
-                {activeKpi.unit}
+              <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
+                <span>
+                  {activeKpi.titleTh} · เป้าหมาย {activeKpi.direction === 'higher_better' ? '≥' : '≤'}{' '}
+                  <span className="font-mono tabular-nums">{activeKpi.targetPass}</span>{' '}
+                  {activeKpi.unit}
+                </span>
+                {selectedUnit && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#0F766E] font-medium">
+                      กำลังเน้น: {selectedUnit.shortName} ({selectedUnit.hospcode})
+                    </span>
+                  </>
+                )}
               </p>
             )}
           </div>
@@ -357,16 +467,33 @@ export const OverviewView: React.FC<Props> = ({
               />
               <Tooltip
                 cursor={{ fill: '#F1F5F9' }}
-                contentStyle={{
-                  borderRadius: '8px',
-                  border: '1px solid #E2E8F0',
-                  fontSize: '12px',
-                  fontFamily: 'IBM Plex Sans Thai',
+                content={({ active, payload }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = payload[0]?.payload as {
+                    fullName: string;
+                    hospcode: string;
+                    rate: number;
+                    targetPop: number;
+                    resultCount: number;
+                    gapLabel: string;
+                  };
+                  return (
+                    <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs shadow-sm space-y-1">
+                      <div className="font-semibold text-slate-900">
+                        {row.fullName} ({row.hospcode})
+                      </div>
+                      <div className="font-mono tabular-nums text-slate-700">
+                        {activeKpi?.shortLabel}: {row.rate.toFixed(2)} {activeKpi?.unit}
+                      </div>
+                      {row.targetPop > 0 && (
+                        <div className="font-mono tabular-nums text-slate-500">
+                          ผลงาน {formatThaiNumber(row.resultCount)} / {formatThaiNumber(row.targetPop)} คน
+                        </div>
+                      )}
+                      <div className="font-medium text-[#0F766E]">{row.gapLabel}</div>
+                    </div>
+                  );
                 }}
-                formatter={(value: unknown) => [
-                  `${Number(value).toFixed(2)} ${activeKpi?.unit || ''}`,
-                  activeKpi?.shortLabel || 'ผลงาน',
-                ]}
               />
               {activeKpi && (
                 <ReferenceLine
@@ -381,25 +508,49 @@ export const OverviewView: React.FC<Props> = ({
                   }}
                 />
               )}
-              <Bar dataKey="rate" radius={[4, 4, 0, 0]} maxBarSize={52}>
-                {unitChartData.map((entry) => (
-                  <Cell key={entry.hospcode} fill={BAR_FILL_COLOR[entry.status]} />
-                ))}
+              <Bar
+                dataKey="rate"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={52}
+                cursor="pointer"
+                onClick={(barData) => {
+                  const payload = barData as unknown as { hospcode?: string };
+                  if (payload?.hospcode) {
+                    handleSelectUnit(
+                      selectedHospcode === payload.hospcode ? 'all' : payload.hospcode
+                    );
+                  }
+                }}
+              >
+                {unitChartData.map((entry) => {
+                  const dimmed =
+                    selectedHospcode !== 'all' && entry.hospcode !== selectedHospcode;
+                  return (
+                    <Cell
+                      key={entry.hospcode}
+                      fill={BAR_FILL_COLOR[entry.status]}
+                      fillOpacity={dimmed ? 0.28 : 1}
+                    />
+                  );
+                })}
               </Bar>
             </BarChart>
           </ResponsiveContainer>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-end gap-5 text-xs text-slate-500">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-[#0F766E]" /> ผ่านเกณฑ์
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-[#D97706]" /> เฝ้าระวัง
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-sm bg-[#DC2626]" /> ต่ำกว่าเกณฑ์
-          </span>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+          <span>คลิกที่แท่งกราฟของหน่วยบริการเพื่อกรองดูตัวชี้วัดเฉพาะหน่วยนั้นได้ทันที</span>
+          <div className="flex flex-wrap items-center gap-5">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#0F766E]" /> ผ่านเกณฑ์
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#D97706]" /> เฝ้าระวัง
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#DC2626]" /> ต่ำกว่าเกณฑ์
+            </span>
+          </div>
         </div>
       </div>
 
@@ -425,6 +576,19 @@ export const OverviewView: React.FC<Props> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedHospcode}
+              onChange={(e) => handleSelectUnit(e.target.value)}
+              className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="กรองตารางตามหน่วยบริการ"
+            >
+              <option value="all">ทุกหน่วยบริการ (ภาพรวมอำเภอ)</option>
+              {unitOptions.map((u) => (
+                <option key={u.hospcode} value={u.hospcode}>
+                  {u.shortName} ({u.hospcode})
+                </option>
+              ))}
+            </select>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | KpiStatus)}
@@ -457,8 +621,14 @@ export const OverviewView: React.FC<Props> = ({
                 <th className="py-3 px-3">ตาราง HDC</th>
                 <th className="py-3 px-3 text-right">กลุ่มเป้าหมาย</th>
                 <th className="py-3 px-3 text-right">ผลงาน</th>
-                <th className="py-3 px-3 text-right">ร้อยละ/ค่า</th>
+                <th className="py-3 px-3 text-right">
+                  {selectedUnit ? `ผลงานหน่วย (${selectedUnit.shortName})` : 'ร้อยละ/ค่า'}
+                </th>
+                {selectedUnit && (
+                  <th className="py-3 px-3 text-right whitespace-nowrap">ภาพรวมอำเภอ</th>
+                )}
                 <th className="py-3 px-3 text-right">เกณฑ์เป้า</th>
+                <th className="py-3 px-3 text-right whitespace-nowrap">ต้องทำเพิ่ม</th>
                 <th className="py-3 px-3 text-right">WoW</th>
                 <th className="py-3 px-5 text-right">สถานะ</th>
               </tr>
@@ -466,18 +636,21 @@ export const OverviewView: React.FC<Props> = ({
             <tbody className="divide-y divide-slate-100 text-sm">
               {filteredKpis.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-sm text-slate-500">
+                  <td
+                    colSpan={selectedUnit ? 10 : 9}
+                    className="py-10 text-center text-sm text-slate-500"
+                  >
                     ไม่พบตัวชี้วัดตามเงื่อนไขที่กรอง
                   </td>
                 </tr>
               ) : (
                 filteredKpis.map((kpi) => {
-                  const m = latestSnapshot.districtMetrics[kpi.code];
-                  const prevM = prevSnapshot?.districtMetrics[kpi.code];
+                  const m = activeMetricsMap[kpi.code];
+                  const districtM = latestSnapshot.districtMetrics[kpi.code];
+                  const prevM = prevMetricsMap?.[kpi.code];
                   const delta = m && prevM ? Number((m.rate - prevM.rate).toFixed(2)) : null;
-                  const status = m
-                    ? evaluateKpiStatus(m.rate, kpi.targetPass, kpi.targetWarn, kpi.direction)
-                    : null;
+                  const gap = computeKpiGapInfo(m, kpi);
+                  const status = gap?.status ?? null;
                   const isGoodDelta =
                     delta !== null
                       ? kpi.direction === 'higher_better'
@@ -511,8 +684,30 @@ export const OverviewView: React.FC<Props> = ({
                       <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
                         {m ? `${formatThaiNumber(m.rate, 2)} ${kpi.unit}` : '-'}
                       </td>
+                      {selectedUnit && (
+                        <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                          {districtM ? `${formatThaiNumber(districtM.rate, 2)} ${kpi.unit}` : '-'}
+                        </td>
+                      )}
                       <td className="py-2.5 px-3 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                         {kpi.direction === 'higher_better' ? '≥' : '≤'} {kpi.targetPass} {kpi.unit}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                        {!gap ? (
+                          <span className="text-slate-400">-</span>
+                        ) : (
+                          <span
+                            className={
+                              gap.neededCount > 0
+                                ? status === 'below'
+                                  ? 'text-[#B91C1C] font-medium'
+                                  : 'text-[#B45309] font-medium'
+                                : 'text-[#15803D]'
+                            }
+                          >
+                            {gap.label}
+                          </span>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                         {delta === null ? (

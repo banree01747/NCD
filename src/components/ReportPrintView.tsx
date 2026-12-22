@@ -1,6 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
 import {
+  computeDistrictMetricsFromUnits,
+  computeKpiGapInfo,
+  DON_PHUT_UNITS,
   evaluateKpiStatus,
   formatThaiDate,
   formatThaiNumber,
@@ -8,6 +11,7 @@ import {
   KPI_GROUP_META,
   type AppSettingRecord,
   type KpiTargetRecord,
+  type MetricValue,
   type NcdSnapshotRecord,
   type WeeklyReportRecord,
 } from '../lib/ncd-domain';
@@ -20,6 +24,8 @@ interface Props {
   settings: AppSettingRecord | null;
 }
 
+type ReportScopeMode = 'district' | 'tambon' | 'unit';
+
 export const ReportPrintView: React.FC<Props> = ({
   kpis,
   latestSnapshot,
@@ -27,14 +33,93 @@ export const ReportPrintView: React.FC<Props> = ({
   latestReport,
   settings,
 }) => {
+  const [scopeMode, setScopeMode] = useState<ReportScopeMode>('district');
+  const [selectedTambon, setSelectedTambon] = useState<string>('ดอนพุด');
+  const [selectedHospcode, setSelectedHospcode] = useState<string>(
+    DON_PHUT_UNITS[0]?.hospcode || '10812'
+  );
+
+  const tambons = useMemo(
+    () => Array.from(new Set(DON_PHUT_UNITS.map((u) => u.tambon))),
+    []
+  );
+
+  const unitOptions = useMemo(() => {
+    const map = new Map(
+      DON_PHUT_UNITS.map((u) => [
+        u.hospcode,
+        { hospcode: u.hospcode, name: u.name, shortName: u.shortName, tambon: u.tambon },
+      ])
+    );
+    for (const u of latestSnapshot?.unitSummaries || []) {
+      if (!map.has(u.hospcode)) {
+        map.set(u.hospcode, {
+          hospcode: u.hospcode,
+          name: u.name,
+          shortName: u.name,
+          tambon: u.tambon,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [latestSnapshot]);
+
+  const selectedUnit = useMemo(
+    () => unitOptions.find((u) => u.hospcode === selectedHospcode) || unitOptions[0] || null,
+    [unitOptions, selectedHospcode]
+  );
+
+  const scopedUnits = useMemo(() => {
+    if (!latestSnapshot) return [];
+    if (scopeMode === 'tambon') {
+      return latestSnapshot.unitSummaries.filter((u) => u.tambon === selectedTambon);
+    }
+    return latestSnapshot.unitSummaries;
+  }, [latestSnapshot, scopeMode, selectedTambon]);
+
+  const scopedMetrics = useMemo<Record<string, MetricValue>>(() => {
+    if (!latestSnapshot) return {};
+    if (scopeMode === 'district') return latestSnapshot.districtMetrics;
+    if (scopeMode === 'tambon') {
+      return computeDistrictMetricsFromUnits(
+        scopedUnits,
+        kpis.map((k) => k.code)
+      );
+    }
+    return (
+      latestSnapshot.unitSummaries.find((u) => u.hospcode === selectedHospcode)?.metrics || {}
+    );
+  }, [latestSnapshot, scopeMode, scopedUnits, kpis, selectedHospcode]);
+
+  const prevScopedMetrics = useMemo<Record<string, MetricValue> | null>(() => {
+    if (!prevSnapshot) return null;
+    if (scopeMode === 'district') return prevSnapshot.districtMetrics;
+    if (scopeMode === 'tambon') {
+      const prevTambonUnits = prevSnapshot.unitSummaries.filter(
+        (u) => u.tambon === selectedTambon
+      );
+      return computeDistrictMetricsFromUnits(
+        prevTambonUnits,
+        kpis.map((k) => k.code)
+      );
+    }
+    return (
+      prevSnapshot.unitSummaries.find((u) => u.hospcode === selectedHospcode)?.metrics || null
+    );
+  }, [prevSnapshot, scopeMode, selectedTambon, kpis, selectedHospcode]);
+
   const handlePrintPdf = () => {
     window.print();
   };
 
   const handleExportCsv = () => {
     if (!latestSnapshot) return;
+    const exportUnits =
+      scopeMode === 'unit'
+        ? latestSnapshot.unitSummaries.filter((u) => u.hospcode === selectedHospcode)
+        : scopedUnits;
     const header = ['hospcode', 'unit_name', 'tambon', ...kpis.map((k) => k.code)];
-    const rows = latestSnapshot.unitSummaries.map((u) => [
+    const rows = exportUnits.map((u) => [
       u.hospcode,
       `"${u.name}"`,
       u.tambon,
@@ -45,7 +130,13 @@ export const ReportPrintView: React.FC<Props> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `NCDs_DonPhut_${latestSnapshot.snapshotDate}.csv`;
+    const scopeSuffix =
+      scopeMode === 'district'
+        ? 'AllUnits'
+        : scopeMode === 'tambon'
+        ? `Tambon_${selectedTambon}`
+        : `Unit_${selectedHospcode}`;
+    a.download = `NCDs_DonPhut_${scopeSuffix}_${latestSnapshot.snapshotDate}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -58,19 +149,74 @@ export const ReportPrintView: React.FC<Props> = ({
     );
   }
 
+  const scopeHeading =
+    scopeMode === 'district'
+      ? 'รายงานติดตามตัวชี้วัดโรคไม่ติดต่อเรื้อรัง (NCDs)'
+      : scopeMode === 'tambon'
+      ? `รายงานติดตามตัวชี้วัด NCDs · เฉพาะตำบล${selectedTambon}`
+      : `รายงานติดตามตัวชี้วัด NCDs · ${selectedUnit?.name || ''}`;
+
+  const scopeSubheading =
+    scopeMode === 'district'
+      ? `${settings?.districtName || 'คปสอ. ดอนพุด'} จังหวัด${settings?.provinceName || 'สระบุรี'} (รหัสอำเภอ ${settings?.amphurCode || '1907'})`
+      : scopeMode === 'tambon'
+      ? `ตำบล${selectedTambon} (${scopedUnits.length} หน่วยบริการ) · ${settings?.districtName || 'คปสอ. ดอนพุด'} จ.${settings?.provinceName || 'สระบุรี'}`
+      : `รหัสหน่วยบริการ ${selectedUnit?.hospcode || ''} · ตำบล${selectedUnit?.tambon || ''} · ${settings?.districtName || 'คปสอ. ดอนพุด'} จ.${settings?.provinceName || 'สระบุรี'}`;
+
   return (
     <div className="space-y-5">
       {/* Toolbar hidden when printing */}
-      <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+      <div className="no-print flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
             ตัวอย่างรายงาน PDF ภาษาไทย (ขนาด A4)
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            ใช้ปุ่ม “บันทึกเป็น PDF / พิมพ์” และเลือกปลายทางเป็น Save as PDF เพื่อความคมชัดของสระและวรรณยุกต์ภาษาไทย 100%
+            เลือกขอบเขตระดับอำเภอ ตำบล หรือรายหน่วยบริการ แล้วกด “บันทึกเป็น PDF / พิมพ์” เพื่อออกรายงานภาษาไทยที่คมชัด 100%
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <select
+            value={scopeMode}
+            onChange={(e) => setScopeMode(e.target.value as ReportScopeMode)}
+            className="text-xs font-medium border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+            aria-label="เลือกรูปแบบขอบเขตรายงาน"
+          >
+            <option value="district">ภาพรวมทั้งอำเภอ (7 แห่ง)</option>
+            <option value="tambon">แยกตามตำบล</option>
+            <option value="unit">เฉพาะรายหน่วยบริการ</option>
+          </select>
+
+          {scopeMode === 'tambon' && (
+            <select
+              value={selectedTambon}
+              onChange={(e) => setSelectedTambon(e.target.value)}
+              className="text-xs font-medium border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="เลือกตำบลสำหรับรายงาน"
+            >
+              {tambons.map((t) => (
+                <option key={t} value={t}>
+                  ตำบล{t}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {scopeMode === 'unit' && (
+            <select
+              value={selectedHospcode}
+              onChange={(e) => setSelectedHospcode(e.target.value)}
+              className="text-xs font-medium border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="เลือกหน่วยบริการสำหรับรายงาน"
+            >
+              {unitOptions.map((u) => (
+                <option key={u.hospcode} value={u.hospcode}>
+                  {u.hospcode} · {u.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <button
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-300 bg-white text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
@@ -96,13 +242,8 @@ export const ReportPrintView: React.FC<Props> = ({
               คณะกรรมการประสานงานสาธารณสุขระดับอำเภอ (คปสอ.) · เขตสุขภาพที่{' '}
               {settings?.healthRegion || '4'}
             </p>
-            <h1 className="text-2xl font-bold text-slate-900 mt-1">
-              รายงานติดตามตัวชี้วัดโรคไม่ติดต่อเรื้อรัง (NCDs)
-            </h1>
-            <p className="text-sm text-slate-700 mt-0.5">
-              {settings?.districtName || 'คปสอ. ดอนพุด'} จังหวัด{settings?.provinceName || 'สระบุรี'}{' '}
-              (รหัสอำเภอ {settings?.amphurCode || '1907'})
-            </p>
+            <h1 className="text-2xl font-bold text-slate-900 mt-1">{scopeHeading}</h1>
+            <p className="text-sm text-slate-700 mt-0.5">{scopeSubheading}</p>
           </div>
           <div className="text-left sm:text-right text-xs text-slate-600 space-y-0.5 font-mono tabular-nums">
             <div>ปีงบประมาณ {latestSnapshot.fiscalYear}</div>
@@ -116,7 +257,7 @@ export const ReportPrintView: React.FC<Props> = ({
         {latestReport && (
           <section className="print-break-inside-avoid border border-slate-200 rounded-lg p-5 space-y-3">
             <h2 className="text-sm font-semibold text-slate-900">
-              1. บทสรุปผู้บริหารและแนวโน้มประจำสัปดาห์
+              1. บทสรุปผู้บริหารและแนวโน้มประจำสัปดาห์ (ระดับอำเภอ)
             </h2>
             {latestReport.headlineTh && (
               <p className="text-sm font-medium text-[#0F766E]">{latestReport.headlineTh}</p>
@@ -124,7 +265,9 @@ export const ReportPrintView: React.FC<Props> = ({
             <p className="text-xs text-slate-700 leading-relaxed">{latestReport.summaryTh}</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 text-xs text-slate-700">
               <div>
-                <div className="font-semibold text-slate-900 mb-1">ประเด็น/หน่วยบริการที่ต้องเร่งติดตาม</div>
+                <div className="font-semibold text-slate-900 mb-1">
+                  ประเด็น/หน่วยบริการที่ต้องเร่งติดตาม
+                </div>
                 <ul className="list-disc list-inside space-y-1">
                   {latestReport.urgentUnits.map((u, i) => (
                     <li key={i}>{u}</li>
@@ -143,10 +286,15 @@ export const ReportPrintView: React.FC<Props> = ({
           </section>
         )}
 
-        {/* District KPI Summary Table */}
+        {/* Scoped KPI Summary Table */}
         <section className="print-break-inside-avoid space-y-2">
           <h2 className="text-sm font-semibold text-slate-900">
-            {latestReport ? '2.' : '1.'} สรุปผลการดำเนินงานตัวชี้วัดระดับอำเภอ
+            {latestReport ? '2.' : '1.'}{' '}
+            {scopeMode === 'district'
+              ? 'สรุปผลการดำเนินงานตัวชี้วัดระดับอำเภอ'
+              : scopeMode === 'tambon'
+              ? `สรุปผลการดำเนินงานตัวชี้วัดตำบล${selectedTambon}`
+              : `สรุปผลการดำเนินงานตัวชี้วัด · ${selectedUnit?.name || ''}`}
           </h2>
           <table className="w-full text-left border-collapse text-xs border border-slate-300">
             <thead>
@@ -155,19 +303,28 @@ export const ReportPrintView: React.FC<Props> = ({
                 <th className="py-2 px-2 border-r border-slate-300 text-right">เป้าหมาย</th>
                 <th className="py-2 px-2 border-r border-slate-300 text-right">ผลงาน</th>
                 <th className="py-2 px-2 border-r border-slate-300 text-right">ร้อยละ/ค่า</th>
+                {scopeMode !== 'district' && (
+                  <th className="py-2 px-2 border-r border-slate-300 text-right whitespace-nowrap">
+                    เฉลี่ยอำเภอ
+                  </th>
+                )}
                 <th className="py-2 px-2 border-r border-slate-300 text-right">เกณฑ์เป้า</th>
+                <th className="py-2 px-2 border-r border-slate-300 text-right whitespace-nowrap">
+                  ต้องทำเพิ่ม
+                </th>
                 <th className="py-2 px-2 border-r border-slate-300 text-right">WoW</th>
                 <th className="py-2 px-2 text-center">สถานะ</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {kpis.map((kpi) => {
-                const cur = latestSnapshot.districtMetrics[kpi.code];
-                const prev = prevSnapshot?.districtMetrics[kpi.code];
+                const cur = scopedMetrics[kpi.code];
+                const dist = latestSnapshot.districtMetrics[kpi.code];
+                const prev = prevScopedMetrics?.[kpi.code];
                 const delta = cur && prev ? cur.rate - prev.rate : null;
-                const status = cur
-                  ? evaluateKpiStatus(cur.rate, kpi.targetPass, kpi.targetWarn, kpi.direction)
-                  : null;
+                const gap = computeKpiGapInfo(cur, kpi);
+                const status = gap?.status ?? null;
+
                 return (
                   <tr key={kpi.id}>
                     <td className="py-1.5 px-2.5 border-r border-slate-200">
@@ -182,11 +339,19 @@ export const ReportPrintView: React.FC<Props> = ({
                     <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums">
                       {cur && cur.targetPop > 0 ? formatThaiNumber(cur.resultCount) : '-'}
                     </td>
-                    <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono font-semibold tabular-nums">
+                    <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                       {cur ? `${cur.rate.toFixed(2)} ${kpi.unit}` : '-'}
                     </td>
-                    <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums">
+                    {scopeMode !== 'district' && (
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                        {dist ? `${dist.rate.toFixed(2)} ${kpi.unit}` : '-'}
+                      </td>
+                    )}
+                    <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums whitespace-nowrap">
                       {kpi.direction === 'higher_better' ? '≥' : '≤'} {kpi.targetPass}
+                    </td>
+                    <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums whitespace-nowrap">
+                      {gap ? gap.label : '-'}
                     </td>
                     <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono tabular-nums">
                       {delta === null ? '-' : delta > 0 ? `+${delta.toFixed(2)}` : delta.toFixed(2)}
@@ -212,13 +377,17 @@ export const ReportPrintView: React.FC<Props> = ({
         {/* Unit Matrix Table */}
         <section className="print-break-inside-avoid space-y-2 pt-2">
           <h2 className="text-sm font-semibold text-slate-900">
-            {latestReport ? '3.' : '2.'} ตารางเปรียบเทียบผลงานรายหน่วยบริการ (7 แห่ง)
+            {latestReport ? '3.' : '2.'}{' '}
+            {scopeMode === 'tambon'
+              ? `ตารางเปรียบเทียบผลงานหน่วยบริการในตำบล${selectedTambon} (${scopedUnits.length} แห่ง)`
+              : `ตารางเปรียบเทียบผลงานรายหน่วยบริการ (${scopedUnits.length} แห่ง)`}
           </h2>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-[11px] border border-slate-300">
               <thead>
                 <tr className="bg-slate-100 border-b border-slate-300 text-slate-700">
                   <th className="py-1.5 px-2 border-r border-slate-300">หน่วยบริการ</th>
+                  <th className="py-1.5 px-2 border-r border-slate-300">ตำบล</th>
                   {kpis.slice(0, 6).map((k) => (
                     <th key={k.code} className="py-1.5 px-1.5 border-r border-slate-300 text-right">
                       {k.shortLabel}
@@ -227,33 +396,39 @@ export const ReportPrintView: React.FC<Props> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {latestSnapshot.unitSummaries.map((u) => (
-                  <tr key={u.hospcode}>
-                    <td className="py-1.5 px-2 border-r border-slate-200 font-medium text-slate-900 whitespace-nowrap">
-                      {u.name}
-                    </td>
-                    {kpis.slice(0, 6).map((k) => {
-                      const m = u.metrics[k.code];
-                      const st = m
-                        ? evaluateKpiStatus(m.rate, k.targetPass, k.targetWarn, k.direction)
-                        : null;
-                      return (
-                        <td
-                          key={k.code}
-                          className={`py-1.5 px-1.5 border-r border-slate-200 text-right font-mono tabular-nums ${
-                            st === 'below'
-                              ? 'text-[#B91C1C] font-semibold'
-                              : st === 'warn'
-                              ? 'text-[#B45309]'
-                              : 'text-slate-800'
-                          }`}
-                        >
-                          {m ? m.rate.toFixed(1) : '-'}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
+                {scopedUnits.map((u) => {
+                  const isFocused = scopeMode === 'unit' && u.hospcode === selectedHospcode;
+                  return (
+                    <tr key={u.hospcode} className={isFocused ? 'bg-slate-100 font-semibold' : ''}>
+                      <td className="py-1.5 px-2 border-r border-slate-200 font-medium text-slate-900 whitespace-nowrap">
+                        {u.name}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-slate-200 text-slate-600 whitespace-nowrap">
+                        {u.tambon}
+                      </td>
+                      {kpis.slice(0, 6).map((k) => {
+                        const m = u.metrics[k.code];
+                        const st = m
+                          ? evaluateKpiStatus(m.rate, k.targetPass, k.targetWarn, k.direction)
+                          : null;
+                        return (
+                          <td
+                            key={k.code}
+                            className={`py-1.5 px-1.5 border-r border-slate-200 text-right font-mono tabular-nums ${
+                              st === 'below'
+                                ? 'text-[#B91C1C] font-semibold'
+                                : st === 'warn'
+                                ? 'text-[#B45309]'
+                                : 'text-slate-800'
+                            }`}
+                          >
+                            {m ? m.rate.toFixed(1) : '-'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -264,7 +439,11 @@ export const ReportPrintView: React.FC<Props> = ({
           <div className="space-y-6 text-center w-64">
             <div>ผู้จัดทำรายงาน</div>
             <div className="border-b border-dotted border-slate-400 pt-4" />
-            <div>ผู้รับผิดชอบงาน NCDs คปสอ. ดอนพุด</div>
+            <div>
+              {scopeMode === 'unit' && selectedUnit
+                ? `ผู้รับผิดชอบงาน NCDs · ${selectedUnit.shortName}`
+                : 'ผู้รับผิดชอบงาน NCDs คปสอ. ดอนพุด'}
+            </div>
           </div>
           <div className="space-y-6 text-center w-64">
             <div>ผู้รับทราบรายงาน</div>
@@ -276,3 +455,4 @@ export const ReportPrintView: React.FC<Props> = ({
     </div>
   );
 };
+

@@ -1,15 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Papa from 'papaparse';
-import { Download, Loader2, RefreshCw, Upload } from 'lucide-react';
+import { Activity, Download, Loader2, RefreshCw, Save, Upload } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
 import {
   appendSyncLog,
   createSnapshotRecord,
   saveAppSettings,
+  updateSnapshotMetrics,
 } from '../lib/firestore-service';
 import {
+  buildBelowTargetTelegramAlert,
   computeDistrictMetricsFromUnits,
+  computeKpiGapInfo,
   DON_PHUT_UNITS,
+  getStatusLabel,
   type AppSettingRecord,
   type KpiTargetRecord,
   type MetricValue,
@@ -57,6 +61,12 @@ export const SyncImportView: React.FC<Props> = ({
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(Boolean(settings?.autoSyncEnabled));
   const [autoSyncHour, setAutoSyncHour] = useState(settings?.autoSyncHour ?? 7);
   const [syncing, setSyncing] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    hospcodes?: string[];
+  } | null>(null);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [tableReports, setTableReports] = useState<TableSyncReport[]>([]);
   const [scheduleStatus, setScheduleStatus] = useState<{
@@ -76,6 +86,32 @@ export const SyncImportView: React.FC<Props> = ({
     rowCount: number;
   } | null>(null);
   const [importing, setImporting] = useState(false);
+
+  // Manual entry state (especially for the 3 KPIs not on central MOPH Open Data)
+  const [manualKpiCode, setManualKpiCode] = useState<string>('dm_suspected_fu');
+  const [manualRows, setManualRows] = useState<
+    Record<string, { targetPop: string; resultCount: string; rate: string }>
+  >({});
+  const [savingManual, setSavingManual] = useState(false);
+
+  const selectedManualKpi = useMemo(
+    () => kpis.find((k) => k.code === manualKpiCode) || kpis[0] || null,
+    [kpis, manualKpiCode]
+  );
+
+  useEffect(() => {
+    const next: Record<string, { targetPop: string; resultCount: string; rate: string }> = {};
+    for (const u of DON_PHUT_UNITS) {
+      const existing = latestSnapshot?.unitSummaries.find((s) => s.hospcode === u.hospcode)
+        ?.metrics[manualKpiCode];
+      next[u.hospcode] = {
+        targetPop: existing && existing.targetPop > 0 ? String(existing.targetPop) : '',
+        resultCount: existing && existing.targetPop > 0 ? String(existing.resultCount) : '',
+        rate: existing ? String(existing.rate) : '',
+      };
+    }
+    setManualRows(next);
+  }, [latestSnapshot, manualKpiCode]);
 
   useEffect(() => {
     if (settings) {
@@ -169,11 +205,48 @@ export const SyncImportView: React.FC<Props> = ({
     }
   };
 
+  const handleTestConnection = async () => {
+    setTestingConnection(true);
+    setTestResult(null);
+    try {
+      const headers = await getAuthHeader();
+      const resp = await fetch('/api/hdc/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          baseUrl: hdcBaseUrl.trim(),
+          changwatCode,
+          amphurCode,
+          fiscalYear,
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        message?: string;
+        hospcodes?: string[];
+        error?: string;
+      };
+      const ok = Boolean(resp.ok && data.ok);
+      const message = data.message || data.error || 'ไม่สามารถเชื่อมต่อ HDC Open Data ได้';
+      setTestResult({ ok, message, hospcodes: data.hospcodes });
+      onToast(ok ? 'success' : 'error', message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ทดสอบการเชื่อมต่อไม่สำเร็จ';
+      setTestResult({ ok: false, message: msg });
+      onToast('error', msg);
+    } finally {
+      setTestingConnection(false);
+    }
+  };
+
   const handleSyncNow = async () => {
     setSyncing(true);
     setTableReports([]);
     try {
       const headers = await getAuthHeader();
+      const kpiTables = Object.fromEntries(
+        kpis.filter((k) => k.code && k.hdcTable).map((k) => [k.code, k.hdcTable])
+      );
       const resp = await fetch('/api/hdc/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
@@ -183,6 +256,7 @@ export const SyncImportView: React.FC<Props> = ({
           amphurCode,
           fiscalYear,
           customEndpoints: settings?.customEndpoints || {},
+          kpiTables,
         }),
       });
       const result = (await resp.json()) as {
@@ -190,6 +264,7 @@ export const SyncImportView: React.FC<Props> = ({
         tablesChecked?: number;
         recordsUpdated?: number;
         parsedMetrics?: Record<string, MetricValue>;
+        unitMetrics?: Record<string, Record<string, MetricValue>>;
         tableReports?: TableSyncReport[];
         message?: string;
         error?: string;
@@ -211,35 +286,196 @@ export const SyncImportView: React.FC<Props> = ({
         message: result.message || 'ดำเนินการซิงค์ HDC Open Data',
       });
 
-      // If any real metrics were parsed, save a new snapshot combining with existing unit base if needed
+      // Save a new snapshot merging district totals and per-unit HDC metrics
+      let telegramNote = '';
       const metricKeys = Object.keys(result.parsedMetrics || {});
       if (metricKeys.length > 0 && result.parsedMetrics) {
         const mergedDistrict: Record<string, MetricValue> = {
           ...(latestSnapshot?.districtMetrics || {}),
           ...result.parsedMetrics,
         };
+        const unitSummaries: UnitSnapshotSummary[] = DON_PHUT_UNITS.map((unit) => {
+          const prevUnit = latestSnapshot?.unitSummaries.find(
+            (u) => u.hospcode === unit.hospcode
+          );
+          const freshUnitMetrics = result.unitMetrics?.[unit.hospcode] || {};
+          return {
+            hospcode: unit.hospcode,
+            name: unit.name,
+            tambon: unit.tambon,
+            metrics: {
+              ...(prevUnit?.metrics || {}),
+              ...freshUnitMetrics,
+            },
+          };
+        });
         const today = new Date().toISOString().slice(0, 10);
+        const periodLabel = `ซิงค์ HDC (${today})`;
         await createSnapshotRecord(uid, {
           snapshotDate: today,
           fiscalYear,
-          periodLabel: `ซิงค์ HDC (${today})`,
+          periodLabel,
           source: 'hdc_api',
           sourceLabel: `HDC Open Data (${hdcBaseUrl.trim()})`,
           districtMetrics: mergedDistrict,
-          unitSummaries: latestSnapshot?.unitSummaries || [],
+          unitSummaries,
           note: result.message || '',
         });
+
+        // Immediately alert Telegram when below-target KPIs are detected after sync
+        if (
+          settings?.telegramEnabled &&
+          settings?.alertOnBelowTarget &&
+          settings?.telegramChatId
+        ) {
+          const alert = buildBelowTargetTelegramAlert(
+            mergedDistrict,
+            unitSummaries,
+            kpis,
+            periodLabel
+          );
+          if (alert.belowCount > 0) {
+            try {
+              const tgResp = await fetch('/api/telegram/send', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify({
+                  chatId: settings.telegramChatId,
+                  message: alert.message,
+                }),
+              });
+              if (tgResp.ok) {
+                telegramNote = ` · แจ้งเตือนตัวชี้วัดต่ำกว่าเกณฑ์ (${alert.belowCount} ตัว) เข้า Telegram แล้ว`;
+              }
+            } catch {
+              // Do not fail sync toast if Telegram fails silently
+            }
+          }
+        }
       }
 
       await onRefresh();
       onToast(
         result.status === 'failed' ? 'error' : 'success',
-        result.message || 'เสร็จสิ้นการซิงค์ HDC'
+        `${result.message || 'เสร็จสิ้นการซิงค์ HDC'}${telegramNote}`
       );
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ซิงค์ข้อมูลล้มเหลว');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleManualFieldChange = (
+    hospcode: string,
+    field: 'targetPop' | 'resultCount' | 'rate',
+    val: string
+  ) => {
+    setManualRows((prev) => {
+      const cur = prev[hospcode] || { targetPop: '', resultCount: '', rate: '' };
+      const updated = { ...cur, [field]: val };
+      if (field === 'targetPop' || field === 'resultCount') {
+        const t = Number(updated.targetPop);
+        const r = Number(updated.resultCount);
+        if (Number.isFinite(t) && t > 0 && Number.isFinite(r) && updated.resultCount.trim() !== '') {
+          updated.rate = ((r / t) * 100).toFixed(2);
+        }
+      }
+      return { ...prev, [hospcode]: updated };
+    });
+  };
+
+  const handleSaveManualKpi = async () => {
+    if (!selectedManualKpi) return;
+    setSavingManual(true);
+    try {
+      let updatedCount = 0;
+      const unitSummaries: UnitSnapshotSummary[] = DON_PHUT_UNITS.map((unit) => {
+        const prevUnit = latestSnapshot?.unitSummaries.find((u) => u.hospcode === unit.hospcode);
+        const nextMetrics = { ...(prevUnit?.metrics || {}) };
+        const row = manualRows[unit.hospcode];
+        if (row) {
+          const t = Number(row.targetPop) || 0;
+          const resCount = Number(row.resultCount) || 0;
+          const directRate = Number(row.rate);
+          const hasRate = row.rate.trim() !== '' && Number.isFinite(directRate);
+          if (t > 0 || hasRate) {
+            const rate =
+              t > 0 && row.resultCount.trim() !== ''
+                ? Number(((resCount / t) * 100).toFixed(2))
+                : hasRate
+                ? Number(directRate.toFixed(2))
+                : 0;
+            nextMetrics[selectedManualKpi.code] = {
+              targetPop: Math.max(0, Math.round(t)),
+              resultCount: Math.max(0, Math.round(resCount)),
+              rate,
+            };
+            updatedCount += 1;
+          }
+        }
+        return {
+          hospcode: unit.hospcode,
+          name: unit.name,
+          tambon: unit.tambon,
+          metrics: nextMetrics,
+        };
+      });
+
+      if (updatedCount === 0) {
+        onToast('error', 'กรุณากรอกข้อมูลอย่างน้อย 1 หน่วยบริการก่อนบันทึก');
+        return;
+      }
+
+      const kpiCodes = kpis.map((k) => k.code);
+      const computedDistrict = computeDistrictMetricsFromUnits(unitSummaries, kpiCodes);
+      const mergedDistrict: Record<string, MetricValue> = {
+        ...(latestSnapshot?.districtMetrics || {}),
+        ...computedDistrict,
+      };
+      const today = new Date().toISOString().slice(0, 10);
+
+      if (latestSnapshot) {
+        await updateSnapshotMetrics(latestSnapshot.id, {
+          periodLabel: latestSnapshot.periodLabel,
+          sourceLabel: latestSnapshot.sourceLabel.includes('เสริมข้อมูลหน่วยบริการ')
+            ? latestSnapshot.sourceLabel
+            : `${latestSnapshot.sourceLabel} + เสริมข้อมูลหน่วยบริการ`,
+          districtMetrics: mergedDistrict,
+          unitSummaries,
+          note: `อัปเดตตัวชี้วัด ${selectedManualKpi.shortLabel} (${updatedCount} หน่วยบริการ)`,
+        });
+      } else {
+        await createSnapshotRecord(uid, {
+          snapshotDate: today,
+          fiscalYear,
+          periodLabel: `บันทึกข้อมูลรายหน่วย (${today})`,
+          source: 'csv_import',
+          sourceLabel: 'กรอกข้อมูลรายหน่วยบริการ (7 แห่ง)',
+          districtMetrics: mergedDistrict,
+          unitSummaries,
+          note: `บันทึกตัวชี้วัด ${selectedManualKpi.shortLabel} (${updatedCount} หน่วยบริการ)`,
+        });
+      }
+
+      await appendSyncLog(uid, {
+        source: 'csv_import',
+        status: 'success',
+        endpointUrl: '',
+        tablesChecked: 1,
+        recordsUpdated: updatedCount,
+        message: `บันทึกข้อมูลรายหน่วย "${selectedManualKpi.shortLabel}" สำเร็จ (${updatedCount} แห่ง)`,
+      });
+
+      await onRefresh();
+      onToast(
+        'success',
+        `บันทึกข้อมูล "${selectedManualKpi.shortLabel}" ทั้ง ${updatedCount} หน่วยบริการเรียบร้อย`
+      );
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อมูลตัวชี้วัดได้');
+    } finally {
+      setSavingManual(false);
     }
   };
 
@@ -425,22 +661,53 @@ export const SyncImportView: React.FC<Props> = ({
               ตั้งค่า Endpoint และซิงค์อัตโนมัติรายวัน
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              ระบบฝั่งเซิร์ฟเวอร์จะตรวจสอบโดเมนทางการและดึงข้อมูลตารางมาตรฐานทั้ง 10 ตัวชี้วัด
+              เชื่อมต่อ HDC Open Data ผ่าน POST /api/report_data (ใช้เวลา ~10–15 วินาที · ตารางกลางรองรับ 7 ตัวชี้วัดหลัก อีก 3 ตารางเสริมด้วย CSV/URL จังหวัดได้)
             </p>
           </div>
-          <button
-            onClick={() => void handleSyncNow()}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F766E] text-white text-sm font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {syncing ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <RefreshCw className="w-4 h-4" />
-            )}
-            {syncing ? 'กำลังซิงค์จาก HDC...' : 'ซิงค์ข้อมูลทันที'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              onClick={() => void handleTestConnection()}
+              disabled={testingConnection || syncing}
+              className="inline-flex items-center gap-2 px-3.5 py-2 border border-slate-300 bg-white text-slate-800 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {testingConnection ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Activity className="w-4 h-4" />
+              )}
+              {testingConnection ? 'กำลังทดสอบ...' : 'ทดสอบการเชื่อมต่อ'}
+            </button>
+            <button
+              onClick={() => void handleSyncNow()}
+              disabled={syncing || testingConnection}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F766E] text-white text-sm font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {syncing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              {syncing ? 'กำลังซิงค์จาก HDC...' : 'ซิงค์ข้อมูลทันที'}
+            </button>
+          </div>
         </div>
+
+        {testResult && (
+          <div
+            className={`rounded-lg border px-4 py-3 text-xs ${
+              testResult.ok
+                ? 'border-[#15803D]/30 bg-[#F0FDF4] text-[#166534]'
+                : 'border-[#B91C1C]/30 bg-[#FEF2F2] text-[#991B1B]'
+            }`}
+          >
+            <div className="font-medium">{testResult.message}</div>
+            {testResult.hospcodes && testResult.hospcodes.length > 0 && (
+              <div className="mt-1 font-mono text-[11px] opacity-90">
+                หน่วยบริการที่ตรวจพบ ({testResult.hospcodes.length}): {testResult.hospcodes.join(', ')}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div className="md:col-span-2">
@@ -524,6 +791,12 @@ export const SyncImportView: React.FC<Props> = ({
           <p className="text-xs text-slate-500">
             สถานะตารางเวลาซิงค์ล่าสุด: <span className="font-mono">{scheduleStatus.lastRunStatus}</span> ·{' '}
             {scheduleStatus.lastRunMessage}
+            {settings?.telegramEnabled && settings?.alertOnBelowTarget && settings?.telegramChatId && (
+              <>
+                {' '}
+                · <span className="text-[#0F766E] font-medium">เปิดแจ้งเตือน Telegram อัตโนมัติหลังซิงค์เมื่อต่ำกว่าเกณฑ์</span>
+              </>
+            )}
           </p>
         )}
 
@@ -556,6 +829,177 @@ export const SyncImportView: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Inline 7-Unit Manual Entry for 3 Missing Open Data KPIs */}
+      {selectedManualKpi && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                กรอกข้อมูลรายหน่วยบริการเพิ่มเติม (3 ตัวชี้วัดที่ไม่มีบน Open Data กลาง)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                ใช้สำหรับเติมข้อมูลติดตามกลุ่มสงสัยป่วย DM/HT และอัตราเสียชีวิต NCDs หรือปรับตัวเลขรายหน่วยบริการได้ทันที
+              </p>
+            </div>
+            <button
+              onClick={() => void handleSaveManualKpi()}
+              disabled={savingManual}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {savingManual ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              {savingManual ? 'กำลังบันทึก...' : `บันทึกข้อมูล (${selectedManualKpi.shortLabel})`}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {[
+                { code: 'dm_suspected_fu', label: 'ติดตามสงสัย DM' },
+                { code: 'ht_suspected_fu', label: 'ติดตามสงสัย HT' },
+                { code: 'ncd_mortality', label: 'เสียชีวิต NCDs' },
+              ].map((item) => (
+                <button
+                  key={item.code}
+                  type="button"
+                  onClick={() => setManualKpiCode(item.code)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    manualKpiCode === item.code
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <select
+              value={manualKpiCode}
+              onChange={(e) => setManualKpiCode(e.target.value)}
+              className="text-xs border border-slate-300 rounded-lg px-3 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#0F766E]"
+              aria-label="เลือกตัวชี้วัดสำหรับกรอกข้อมูล"
+            >
+              {kpis.map((k) => (
+                <option key={k.code} value={k.code}>
+                  {k.shortLabel} — {k.titleTh}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="border border-slate-200 rounded-lg overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-medium">
+                  <th className="py-2.5 px-4">หน่วยบริการ</th>
+                  <th className="py-2.5 px-3">ตำบล</th>
+                  <th className="py-2.5 px-3 text-right">กลุ่มเป้าหมาย (คน)</th>
+                  <th className="py-2.5 px-3 text-right">ผลงาน (คน)</th>
+                  <th className="py-2.5 px-3 text-right">
+                    ค่า/อัตรา ({selectedManualKpi.unit})
+                  </th>
+                  <th className="py-2.5 px-3 text-right">ต้องทำเพิ่ม</th>
+                  <th className="py-2.5 px-4 text-right">สถานะ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {DON_PHUT_UNITS.map((unit) => {
+                  const row = manualRows[unit.hospcode] || {
+                    targetPop: '',
+                    resultCount: '',
+                    rate: '',
+                  };
+                  const numericRate = Number(row.rate);
+                  const hasVal = row.rate.trim() !== '' && Number.isFinite(numericRate);
+                  const previewMetric: MetricValue | undefined = hasVal
+                    ? {
+                        targetPop: Number(row.targetPop) || 0,
+                        resultCount: Number(row.resultCount) || 0,
+                        rate: numericRate,
+                      }
+                    : undefined;
+                  const gap = computeKpiGapInfo(previewMetric, selectedManualKpi);
+
+                  return (
+                    <tr key={unit.hospcode} className="hover:bg-slate-50">
+                      <td className="py-2 px-4">
+                        <div className="font-medium text-slate-900">{unit.name}</div>
+                        <div className="font-mono text-[11px] text-slate-500">{unit.hospcode}</div>
+                      </td>
+                      <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
+                        ต.{unit.tambon}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          value={row.targetPop}
+                          onChange={(e) =>
+                            handleManualFieldChange(unit.hospcode, 'targetPop', e.target.value)
+                          }
+                          placeholder={selectedManualKpi.unit === '%' ? 'เช่น 120' : '0'}
+                          className="w-24 text-right font-mono tabular-nums border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:border-[#0F766E]"
+                          aria-label={`กลุ่มเป้าหมาย ${unit.shortName}`}
+                        />
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          value={row.resultCount}
+                          onChange={(e) =>
+                            handleManualFieldChange(unit.hospcode, 'resultCount', e.target.value)
+                          }
+                          placeholder={selectedManualKpi.unit === '%' ? 'เช่น 102' : '0'}
+                          className="w-24 text-right font-mono tabular-nums border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:border-[#0F766E]"
+                          aria-label={`ผลงาน ${unit.shortName}`}
+                        />
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={row.rate}
+                          onChange={(e) =>
+                            handleManualFieldChange(unit.hospcode, 'rate', e.target.value)
+                          }
+                          placeholder="0.00"
+                          className="w-24 text-right font-mono tabular-nums border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:border-[#0F766E]"
+                          aria-label={`อัตรา ${unit.shortName}`}
+                        />
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {gap ? gap.label : '-'}
+                      </td>
+                      <td className="py-2 px-4 text-right whitespace-nowrap">
+                        {gap ? (
+                          <span
+                            className={`font-medium ${
+                              gap.status === 'pass'
+                                ? 'text-[#15803D]'
+                                : gap.status === 'warn'
+                                ? 'text-[#B45309]'
+                                : 'text-[#B91C1C]'
+                            }`}
+                          >
+                            {getStatusLabel(gap.status)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">รอข้อมูล</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* CSV / JSON Fallback Import */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">

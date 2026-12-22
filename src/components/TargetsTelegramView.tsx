@@ -26,6 +26,21 @@ interface DraftTarget {
   targetWarn: string;
   direction: KpiDirection;
   hdcTable: string;
+  customEndpoint: string;
+}
+
+const MISSING_CENTRAL_TABLES = new Set(['dm_suspected_fu', 'ht_suspected_fu', 'ncd_mortality']);
+
+function isValidMophEndpointOrEmpty(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return parsed.protocol === 'https:' && (host === 'moph.go.th' || host.endsWith('.moph.go.th'));
+  } catch {
+    return false;
+  }
 }
 
 export const TargetsTelegramView: React.FC<Props> = ({
@@ -59,10 +74,11 @@ export const TargetsTelegramView: React.FC<Props> = ({
         targetWarn: String(k.targetWarn),
         direction: k.direction,
         hdcTable: k.hdcTable,
+        customEndpoint: settings?.customEndpoints?.[k.code] || '',
       };
     }
     setDrafts(next);
-  }, [kpis]);
+  }, [kpis, settings]);
 
   useEffect(() => {
     if (settings) {
@@ -101,6 +117,11 @@ export const TargetsTelegramView: React.FC<Props> = ({
       onToast('error', 'กรุณากรอกค่าเกณฑ์เป้าหมายเป็นตัวเลขที่มากกว่าหรือเท่ากับ 0');
       return;
     }
+    const endpointTrimmed = draft.customEndpoint.trim();
+    if (!isValidMophEndpointOrEmpty(endpointTrimmed)) {
+      onToast('error', 'URL เฉพาะตารางต้องขึ้นต้นด้วย https:// และเป็นโดเมน *.moph.go.th เท่านั้น');
+      return;
+    }
 
     setSavingKpiId(kpi.id);
     try {
@@ -110,8 +131,37 @@ export const TargetsTelegramView: React.FC<Props> = ({
         direction: draft.direction,
         hdcTable: draft.hdcTable.trim() || kpi.hdcTable,
       });
+
+      const currentEndpoint = settings?.customEndpoints?.[kpi.code] || '';
+      if (settings && endpointTrimmed !== currentEndpoint) {
+        const nextCustomEndpoints: Record<string, string> = {
+          ...(settings.customEndpoints || {}),
+        };
+        if (endpointTrimmed) {
+          nextCustomEndpoints[kpi.code] = endpointTrimmed.slice(0, 300);
+        } else {
+          delete nextCustomEndpoints[kpi.code];
+        }
+        await saveAppSettings(uid, settings.id, {
+          districtName: settings.districtName,
+          provinceName: settings.provinceName,
+          changwatCode: settings.changwatCode,
+          amphurCode: settings.amphurCode,
+          healthRegion: settings.healthRegion,
+          hdcBaseUrl: settings.hdcBaseUrl,
+          fiscalYear: settings.fiscalYear,
+          autoSyncEnabled: settings.autoSyncEnabled,
+          autoSyncHour: settings.autoSyncHour,
+          telegramEnabled: settings.telegramEnabled,
+          telegramChatId: settings.telegramChatId,
+          alertOnBelowTarget: settings.alertOnBelowTarget,
+          alertWeeklyDigest: settings.alertWeeklyDigest,
+          customEndpoints: nextCustomEndpoints,
+        });
+      }
+
       await onRefresh();
-      onToast('success', `อัปเดตเกณฑ์เป้าหมาย "${kpi.shortLabel}" เรียบร้อย`);
+      onToast('success', `อัปเดตเกณฑ์และลิงก์ HDC "${kpi.shortLabel}" เรียบร้อย`);
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'ไม่สามารถบันทึกเกณฑ์เป้าหมายได้');
     } finally {
@@ -302,12 +352,15 @@ export const TargetsTelegramView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Customizable KPI Threshold Editor */}
+      {/* Customizable KPI Threshold & Custom Endpoint Editor */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-5 border-b border-slate-200">
           <h3 className="text-base font-semibold text-slate-900">
-            กำหนดเกณฑ์เป้าหมายรายตัวชี้วัด (10 KPI มาตรฐาน)
+            กำหนดเกณฑ์เป้าหมายและลิงก์ HDC รายตัวชี้วัด (10 KPI มาตรฐาน)
           </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            สามารถระบุลิงก์ API ระดับจังหวัด/เขต (<span className="font-mono">https://*.moph.go.th/...</span>) แยกเฉพาะตัวชี้วัด โดยเฉพาะ 3 ตารางที่ไม่มีบน Open Data กลาง
+          </p>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -315,6 +368,7 @@ export const TargetsTelegramView: React.FC<Props> = ({
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
                 <th className="py-3 px-5">ตัวชี้วัด</th>
                 <th className="py-3 px-3">ตาราง HDC</th>
+                <th className="py-3 px-3">URL เฉพาะจังหวัด/เขต (ถ้ามี)</th>
                 <th className="py-3 px-3">ทิศทาง</th>
                 <th className="py-3 px-3 text-right">เกณฑ์ผ่าน</th>
                 <th className="py-3 px-3 text-right">เกณฑ์เฝ้าระวัง</th>
@@ -326,6 +380,7 @@ export const TargetsTelegramView: React.FC<Props> = ({
               {kpis.map((kpi) => {
                 const draft = drafts[kpi.id];
                 const cur = latestSnapshot?.districtMetrics[kpi.code];
+                const isSupplemental = MISSING_CENTRAL_TABLES.has(kpi.code);
                 const previewStatus =
                   cur && draft
                     ? evaluateKpiStatus(
@@ -340,8 +395,16 @@ export const TargetsTelegramView: React.FC<Props> = ({
                   <tr key={kpi.id} className="hover:bg-slate-50">
                     <td className="py-3 px-5">
                       <div className="font-medium text-slate-900">{kpi.titleTh}</div>
-                      <div className="text-xs text-slate-500">
-                        {KPI_GROUP_META[kpi.group].shortLabel} · หน่วย {kpi.unit}
+                      <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2">
+                        <span>{KPI_GROUP_META[kpi.group].shortLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>หน่วย {kpi.unit}</span>
+                        {isSupplemental && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-[#B45309]">ไม่มีบน Open Data กลาง</span>
+                          </>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-3">
@@ -355,6 +418,21 @@ export const TargetsTelegramView: React.FC<Props> = ({
                           }))
                         }
                         className="w-32 text-xs font-mono border border-slate-300 rounded px-2 py-1.5"
+                      />
+                    </td>
+                    <td className="py-3 px-3">
+                      <input
+                        type="url"
+                        value={draft?.customEndpoint ?? ''}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [kpi.id]: { ...prev[kpi.id], customEndpoint: e.target.value },
+                          }))
+                        }
+                        placeholder="ใช้ค่าหลัก หรือ https://...moph.go.th"
+                        className="w-52 text-xs font-mono border border-slate-300 rounded px-2 py-1.5 focus:outline-none focus:border-[#0F766E]"
+                        aria-label={`URL เฉพาะสำหรับ ${kpi.shortLabel}`}
                       />
                     </td>
                     <td className="py-3 px-3">

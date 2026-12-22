@@ -12,13 +12,13 @@ export interface HealthUnit {
 }
 
 export const DON_PHUT_UNITS: HealthUnit[] = [
-  { hospcode: '10160', name: 'โรงพยาบาลดอนพุด', shortName: 'รพ.ดอนพุด', tambon: 'ดอนพุด', type: 'hospital' },
-  { hospcode: '09841', name: 'ศูนย์สุขภาพชุมชนตำบลดอนพุด', shortName: 'ศสช.ดอนพุด', tambon: 'ดอนพุด', type: 'pcu' },
-  { hospcode: '02131', name: 'รพ.สต.ไผ่หลิ่ว', shortName: 'รพ.สต.ไผ่หลิ่ว', tambon: 'ไผ่หลิ่ว', type: 'sub_hospital' },
-  { hospcode: '02132', name: 'รพ.สต.ไผ่หลิ่ว สาขาบ้านรี', shortName: 'รพ.สต.บ้านรี', tambon: 'ไผ่หลิ่ว', type: 'sub_hospital' },
-  { hospcode: '02133', name: 'รพ.สต.บ้านหลวง', shortName: 'รพ.สต.บ้านหลวง', tambon: 'บ้านหลวง', type: 'sub_hospital' },
-  { hospcode: '02134', name: 'รพ.สต.บ้านหลวง สาขาบ้านหนองมน', shortName: 'รพ.สต.บ้านหนองมน', tambon: 'บ้านหลวง', type: 'sub_hospital' },
-  { hospcode: '02135', name: 'รพ.สต.ดงตะงาว', shortName: 'รพ.สต.ดงตะงาว', tambon: 'ดงตะงาว', type: 'sub_hospital' },
+  { hospcode: '10812', name: 'โรงพยาบาลดอนพุด', shortName: 'รพ.ดอนพุด', tambon: 'ดอนพุด', type: 'hospital' },
+  { hospcode: '77731', name: 'ศูนย์สุขภาพชุมชนตำบลดอนพุด', shortName: 'ศสช.ดอนพุด', tambon: 'ดอนพุด', type: 'pcu' },
+  { hospcode: '01746', name: 'รพ.สต.ไผ่หลิ่ว', shortName: 'รพ.สต.ไผ่หลิ่ว', tambon: 'ไผ่หลิ่ว', type: 'sub_hospital' },
+  { hospcode: '01747', name: 'รพ.สต.บ้านรี', shortName: 'รพ.สต.บ้านรี', tambon: 'ไผ่หลิ่ว', type: 'sub_hospital' },
+  { hospcode: '01748', name: 'รพ.สต.บ้านหลวง', shortName: 'รพ.สต.บ้านหลวง', tambon: 'บ้านหลวง', type: 'sub_hospital' },
+  { hospcode: '01749', name: 'รพ.สต.บ้านหนองมน', shortName: 'รพ.สต.บ้านหนองมน', tambon: 'บ้านหลวง', type: 'sub_hospital' },
+  { hospcode: '01750', name: 'รพ.สต.ดงตะงาว', shortName: 'รพ.สต.ดงตะงาว', tambon: 'ดงตะงาว', type: 'sub_hospital' },
 ];
 
 export const KPI_GROUP_META: Record<KpiGroup, { label: string; shortLabel: string; description: string }> = {
@@ -229,7 +229,7 @@ export const DEFAULT_KPI_DEFINITIONS: Array<Omit<KpiTargetRecord, 'id' | 'ownerI
     titleTh: 'ผู้ป่วย DM/HT ได้รับการประเมินความเสี่ยง CVD',
     shortLabel: 'คัดกรอง CVD',
     group: 'cvd_ckd',
-    hdcTable: 's_cvd_risk',
+    hdcTable: 's_kpi_cvd_risk',
     unit: '%',
     direction: 'higher_better',
     targetPass: 85,
@@ -242,7 +242,7 @@ export const DEFAULT_KPI_DEFINITIONS: Array<Omit<KpiTargetRecord, 'id' | 'ownerI
     titleTh: 'ผู้ป่วย DM/HT ได้รับการคัดกรองภาวะไตเสื่อม CKD',
     shortLabel: 'คัดกรอง CKD',
     group: 'cvd_ckd',
-    hdcTable: 's_ckd_screen',
+    hdcTable: 's_kpi_ckd_screen',
     unit: '%',
     direction: 'higher_better',
     targetPass: 85,
@@ -255,7 +255,7 @@ export const DEFAULT_KPI_DEFINITIONS: Array<Omit<KpiTargetRecord, 'id' | 'ownerI
     titleTh: 'อัตราผู้ป่วยเบาหวานรายใหม่ต่อกลุ่มเสี่ยง',
     shortLabel: 'DM รายใหม่',
     group: 'incidence_mortality',
-    hdcTable: 's_dm_new',
+    hdcTable: 's_dm_incidence',
     unit: '%',
     direction: 'lower_better',
     targetPass: 2.5,
@@ -320,6 +320,112 @@ export function getStatusLabel(status: KpiStatus): string {
     case 'below':
       return 'ต่ำกว่าเกณฑ์';
   }
+}
+
+export interface KpiGapInfo {
+  status: KpiStatus;
+  neededCount: number; // positive headcount needed (higher_better) or excess cases (lower_better)
+  label: string;
+}
+
+export function computeKpiGapInfo(
+  metric: MetricValue | undefined,
+  kpi: Pick<KpiTargetRecord, 'targetPass' | 'targetWarn' | 'direction' | 'unit'>
+): KpiGapInfo | null {
+  if (!metric) return null;
+  const status = evaluateKpiStatus(metric.rate, kpi.targetPass, kpi.targetWarn, kpi.direction);
+
+  if (kpi.direction === 'higher_better') {
+    if (metric.targetPop > 0) {
+      const targetPeople = Math.ceil((kpi.targetPass / 100) * metric.targetPop);
+      const neededCount = Math.max(0, targetPeople - metric.resultCount);
+      if (neededCount > 0) {
+        return {
+          status,
+          neededCount,
+          label: `เพิ่มอีก ${neededCount.toLocaleString('th-TH')} คน`,
+        };
+      }
+      return { status, neededCount: 0, label: 'ถึงเกณฑ์เป้า' };
+    }
+    const diff = Number(Math.max(0, kpi.targetPass - metric.rate).toFixed(2));
+    return {
+      status,
+      neededCount: 0,
+      label: diff > 0 ? `ขาด ${diff} ${kpi.unit}` : 'ถึงเกณฑ์เป้า',
+    };
+  }
+
+  // lower_better
+  if (metric.targetPop > 0 && kpi.unit === '%') {
+    const maxAllowed = Math.floor((kpi.targetPass / 100) * metric.targetPop);
+    const excessCount = Math.max(0, metric.resultCount - maxAllowed);
+    if (excessCount > 0) {
+      return {
+        status,
+        neededCount: excessCount,
+        label: `เกินเกณฑ์ ${excessCount.toLocaleString('th-TH')} ราย`,
+      };
+    }
+    return { status, neededCount: 0, label: 'อยู่ในเกณฑ์' };
+  }
+
+  const excess = Number(Math.max(0, metric.rate - kpi.targetPass).toFixed(2));
+  return {
+    status,
+    neededCount: 0,
+    label: excess > 0 ? `เกิน ${excess} ${kpi.unit}` : 'อยู่ในเกณฑ์',
+  };
+}
+
+export function buildBelowTargetTelegramAlert(
+  districtMetrics: Record<string, MetricValue>,
+  unitSummaries: UnitSnapshotSummary[],
+  kpis: KpiTargetRecord[],
+  periodLabel: string
+): { belowCount: number; message: string } {
+  const belowItems = kpis
+    .map((kpi) => {
+      const m = districtMetrics[kpi.code];
+      if (!m) return null;
+      const gap = computeKpiGapInfo(m, kpi);
+      if (!gap || gap.status !== 'below') return null;
+
+      // Identify up to 2 weakest units for this KPI
+      const weakUnits = unitSummaries
+        .map((u) => {
+          const um = u.metrics[kpi.code];
+          if (!um) return null;
+          const st = evaluateKpiStatus(um.rate, kpi.targetPass, kpi.targetWarn, kpi.direction);
+          if (st !== 'below') return null;
+          return {
+            name: DON_PHUT_UNITS.find((d) => d.hospcode === u.hospcode)?.shortName || u.name,
+            rate: um.rate,
+          };
+        })
+        .filter((x): x is { name: string; rate: number } => x !== null)
+        .sort((a, b) => (kpi.direction === 'higher_better' ? a.rate - b.rate : b.rate - a.rate))
+        .slice(0, 2);
+
+      const unitHint =
+        weakUnits.length > 0
+          ? ` [เร่งติดตาม: ${weakUnits.map((w) => `${w.name} ${w.rate.toFixed(1)}`).join(', ')}]`
+          : '';
+
+      return `• ${kpi.shortLabel}: ${m.rate.toFixed(2)} ${kpi.unit} (เป้า ${
+        kpi.direction === 'higher_better' ? '≥' : '≤'
+      } ${kpi.targetPass}) · ${gap.label}${unitHint}`;
+    })
+    .filter((x): x is string => x !== null);
+
+  const message = [
+    `🚨 แจ้งเตือนตัวชี้วัด NCDs ต่ำกว่าเกณฑ์ — คปสอ. ดอนพุด`,
+    `รอบข้อมูล: ${periodLabel}`,
+    `พบตัวชี้วัดต่ำกว่าเกณฑ์ ${belowItems.length} รายการ:`,
+    ...belowItems,
+  ].join('\n');
+
+  return { belowCount: belowItems.length, message };
 }
 
 export function formatThaiNumber(n: number, digits = 0): string {
@@ -415,13 +521,13 @@ export function buildStarterBaselineSnapshots(): Array<{
     newDm: number;
     ncdDeath: number;
   }> = [
-    { hospcode: '10160', name: 'โรงพยาบาลดอนพุด', tambon: 'ดอนพุด', pop35: 1920, dmPat: 310, htPat: 520, dmScreen: 93.4, htScreen: 94.1, dmFu: 89.2, htFu: 88.5, hba1c: 44.5, bp: 64.2, cvd: 90.1, ckd: 89.4, newDm: 2.1, ncdDeath: 88.4 },
-    { hospcode: '09841', name: 'ศูนย์สุขภาพชุมชนตำบลดอนพุด', tambon: 'ดอนพุด', pop35: 1410, dmPat: 225, htPat: 380, dmScreen: 91.2, htScreen: 92.0, dmFu: 86.0, htFu: 85.4, hba1c: 41.2, bp: 61.8, cvd: 86.5, ckd: 85.2, newDm: 2.3, ncdDeath: 91.0 },
-    { hospcode: '02131', name: 'รพ.สต.ไผ่หลิ่ว', tambon: 'ไผ่หลิ่ว', pop35: 1180, dmPat: 185, htPat: 315, dmScreen: 88.5, htScreen: 89.2, dmFu: 82.4, htFu: 81.8, hba1c: 37.8, bp: 56.4, cvd: 82.0, ckd: 80.5, newDm: 2.7, ncdDeath: 97.5 },
-    { hospcode: '02132', name: 'รพ.สต.ไผ่หลิ่ว สาขาบ้านรี', tambon: 'ไผ่หลิ่ว', pop35: 890, dmPat: 142, htPat: 245, dmScreen: 84.1, htScreen: 85.6, dmFu: 76.5, htFu: 78.2, hba1c: 34.0, bp: 52.8, cvd: 77.4, ckd: 76.1, newDm: 3.1, ncdDeath: 106.2 },
-    { hospcode: '02133', name: 'รพ.สต.บ้านหลวง', tambon: 'บ้านหลวง', pop35: 1260, dmPat: 204, htPat: 340, dmScreen: 90.4, htScreen: 91.1, dmFu: 85.2, htFu: 84.0, hba1c: 39.6, bp: 59.5, cvd: 84.8, ckd: 83.2, newDm: 2.4, ncdDeath: 93.8 },
-    { hospcode: '02134', name: 'รพ.สต.บ้านหลวง สาขาบ้านหนองมน', tambon: 'บ้านหลวง', pop35: 760, dmPat: 118, htPat: 208, dmScreen: 77.8, htScreen: 79.4, dmFu: 72.1, htFu: 74.0, hba1c: 29.8, bp: 47.6, cvd: 72.5, ckd: 71.8, newDm: 3.8, ncdDeath: 119.5 },
-    { hospcode: '02135', name: 'รพ.สต.ดงตะงาว', tambon: 'ดงตะงาว', pop35: 1080, dmPat: 168, htPat: 285, dmScreen: 86.2, htScreen: 87.9, dmFu: 80.1, htFu: 79.5, hba1c: 36.2, bp: 55.2, cvd: 80.4, ckd: 79.0, newDm: 2.9, ncdDeath: 101.4 },
+    { hospcode: '10812', name: 'โรงพยาบาลดอนพุด', tambon: 'ดอนพุด', pop35: 1920, dmPat: 310, htPat: 520, dmScreen: 93.4, htScreen: 94.1, dmFu: 89.2, htFu: 88.5, hba1c: 44.5, bp: 64.2, cvd: 90.1, ckd: 89.4, newDm: 2.1, ncdDeath: 88.4 },
+    { hospcode: '77731', name: 'ศูนย์สุขภาพชุมชนตำบลดอนพุด', tambon: 'ดอนพุด', pop35: 1410, dmPat: 225, htPat: 380, dmScreen: 91.2, htScreen: 92.0, dmFu: 86.0, htFu: 85.4, hba1c: 41.2, bp: 61.8, cvd: 86.5, ckd: 85.2, newDm: 2.3, ncdDeath: 91.0 },
+    { hospcode: '01746', name: 'รพ.สต.ไผ่หลิ่ว', tambon: 'ไผ่หลิ่ว', pop35: 1180, dmPat: 185, htPat: 315, dmScreen: 88.5, htScreen: 89.2, dmFu: 82.4, htFu: 81.8, hba1c: 37.8, bp: 56.4, cvd: 82.0, ckd: 80.5, newDm: 2.7, ncdDeath: 97.5 },
+    { hospcode: '01747', name: 'รพ.สต.บ้านรี', tambon: 'ไผ่หลิ่ว', pop35: 890, dmPat: 142, htPat: 245, dmScreen: 84.1, htScreen: 85.6, dmFu: 76.5, htFu: 78.2, hba1c: 34.0, bp: 52.8, cvd: 77.4, ckd: 76.1, newDm: 3.1, ncdDeath: 106.2 },
+    { hospcode: '01748', name: 'รพ.สต.บ้านหลวง', tambon: 'บ้านหลวง', pop35: 1260, dmPat: 204, htPat: 340, dmScreen: 90.4, htScreen: 91.1, dmFu: 85.2, htFu: 84.0, hba1c: 39.6, bp: 59.5, cvd: 84.8, ckd: 83.2, newDm: 2.4, ncdDeath: 93.8 },
+    { hospcode: '01749', name: 'รพ.สต.บ้านหนองมน', tambon: 'บ้านหลวง', pop35: 760, dmPat: 118, htPat: 208, dmScreen: 77.8, htScreen: 79.4, dmFu: 72.1, htFu: 74.0, hba1c: 29.8, bp: 47.6, cvd: 72.5, ckd: 71.8, newDm: 3.8, ncdDeath: 119.5 },
+    { hospcode: '01750', name: 'รพ.สต.ดงตะงาว', tambon: 'ดงตะงาว', pop35: 1080, dmPat: 168, htPat: 285, dmScreen: 86.2, htScreen: 87.9, dmFu: 80.1, htFu: 79.5, hba1c: 36.2, bp: 55.2, cvd: 80.4, ckd: 79.0, newDm: 2.9, ncdDeath: 101.4 },
   ];
 
   const kpiCodes = DEFAULT_KPI_DEFINITIONS.map((d) => d.code);

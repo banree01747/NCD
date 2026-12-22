@@ -366,6 +366,28 @@ export async function createSnapshotRecord(
   }
 }
 
+export async function updateSnapshotMetrics(
+  snapshotId: string,
+  data: Pick<
+    NcdSnapshotRecord,
+    'periodLabel' | 'sourceLabel' | 'districtMetrics' | 'unitSummaries' | 'note'
+  >
+): Promise<void> {
+  const path = `snapshots/${snapshotId}`;
+  try {
+    await updateDoc(doc(db, 'snapshots', snapshotId), {
+      periodLabel: data.periodLabel.slice(0, 80),
+      sourceLabel: data.sourceLabel.slice(0, 160),
+      districtMetrics: data.districtMetrics,
+      unitSummaries: data.unitSummaries.slice(0, 20),
+      note: (data.note || '').slice(0, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function appendSyncLog(
   uid: string,
   data: Omit<SyncLogRecord, 'id' | 'ownerId' | 'createdAtMs'>

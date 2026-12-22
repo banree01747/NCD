@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Activity,
+  ArrowLeftRight,
   BarChart3,
   CheckCircle2,
   Database,
@@ -21,6 +22,7 @@ import { ReportPrintView } from './components/ReportPrintView';
 import { SyncImportView } from './components/SyncImportView';
 import { TargetsTelegramView } from './components/TargetsTelegramView';
 import { TrendsView } from './components/TrendsView';
+import { UnitComparisonView } from './components/UnitComparisonView';
 import { WeeklyAnalysisView } from './components/WeeklyAnalysisView';
 import { auth, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
@@ -37,10 +39,11 @@ import type {
   WeeklyReportRecord,
 } from './lib/ncd-domain';
 
-type NavTab = 'overview' | 'trends' | 'analysis' | 'sync' | 'targets' | 'report';
+type NavTab = 'overview' | 'compare' | 'trends' | 'analysis' | 'sync' | 'targets' | 'report';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'ภาพรวมอำเภอ', icon: BarChart3 },
+  { id: 'compare', label: 'เปรียบเทียบ 7 หน่วยบริการ', icon: ArrowLeftRight },
   { id: 'trends', label: 'แนวโน้ม & หน่วยบริการ', icon: LineChart },
   { id: 'analysis', label: 'วิเคราะห์รายสัปดาห์', icon: Sparkles },
   { id: 'sync', label: 'ซิงค์ HDC & นำเข้า', icon: Database },
@@ -50,6 +53,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
 
 const NAV_LABELS: Record<NavTab, string> = {
   overview: 'ภาพรวมอำเภอ',
+  compare: 'เปรียบเทียบ 7 หน่วยบริการ',
   trends: 'แนวโน้ม & หน่วยบริการ',
   analysis: 'วิเคราะห์รายสัปดาห์',
   sync: 'ซิงค์ HDC & นำเข้า',
@@ -392,6 +396,14 @@ function DashboardShell() {
                   onNavigateTab={(tab) => setActiveTab(tab)}
                   onSeedBaseline={handleSeedBaseline}
                   seeding={seeding}
+                />
+              )}
+              {activeTab === 'compare' && (
+                <UnitComparisonView
+                  kpis={kpis}
+                  latestSnapshot={latestSnapshot}
+                  prevSnapshot={prevSnapshot}
+                  onNavigateSync={() => setActiveTab('sync')}
                 />
               )}
               {activeTab === 'trends' && <TrendsView kpis={kpis} snapshots={snapshots} />}

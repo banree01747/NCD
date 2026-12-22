@@ -38,17 +38,22 @@ const getGeminiClient = () => {
   });
 };
 
-// Official MOPH Don Phut District Hospcodes & Health Units
+// Official MOPH Don Phut District 5-digit Hospcodes (verified from opendata.moph.go.th amphur 1907)
 const DON_PHUT_HOSPCODES = new Set([
-  '10160', // โรงพยาบาลดอนพุด
-  '001081200', // รหัส 9 หลัก รพ.ดอนพุด
-  '09841', // ศูนย์สุขภาพชุมชนตำบลดอนพุด (รหัสอ้างอิงท้องถิ่น)
-  '02131', // รพ.สต.ไผ่หลิ่ว
-  '02132', // รพ.สต.ไผ่หลิ่ว สาขาบ้านรี
-  '02133', // รพ.สต.บ้านหลวง
-  '02134', // รพ.สต.บ้านหลวง สาขาบ้านหนองมน
-  '02135', // รพ.สต.ดงตะงาว
+  '10812', // โรงพยาบาลดอนพุด (001081200)
+  '77731', // ศูนย์สุขภาพชุมชนตำบลดอนพุด
+  '01746', // รพ.สต.ไผ่หลิ่ว
+  '01747', // รพ.สต.บ้านรี
+  '01748', // รพ.สต.บ้านหลวง
+  '01749', // รพ.สต.บ้านหนองมน
+  '01750', // รพ.สต.ดงตะงาว
 ]);
+
+const LEGACY_TABLE_ALIASES: Record<string, string> = {
+  s_cvd_risk: 's_kpi_cvd_risk',
+  s_ckd_screen: 's_kpi_ckd_screen',
+  s_dm_new: 's_dm_incidence',
+};
 
 const DEFAULT_HDC_TABLES: Array<{ kpiCode: string; table: string; label: string }> = [
   { kpiCode: 'dm_screen', table: 's_dm_screen', label: 'คัดกรองเบาหวานอายุ 35 ปีขึ้นไป' },
@@ -57,11 +62,13 @@ const DEFAULT_HDC_TABLES: Array<{ kpiCode: string; table: string; label: string 
   { kpiCode: 'ht_suspected_fu', table: 's_ht_followup', label: 'ติดตามกลุ่มสงสัยป่วยความดันโลหิตสูง' },
   { kpiCode: 'dm_hba1c_ctrl', table: 's_dm_control', label: 'ผู้ป่วยเบาหวานควบคุม HbA1c < 7%' },
   { kpiCode: 'ht_bp_ctrl', table: 's_ht_control', label: 'ผู้ป่วยความดันควบคุม BP < 140/90' },
-  { kpiCode: 'cvd_risk_screen', table: 's_cvd_risk', label: 'คัดกรองความเสี่ยง CVD' },
-  { kpiCode: 'ckd_screen', table: 's_ckd_screen', label: 'คัดกรองภาวะไตเสื่อม CKD' },
-  { kpiCode: 'new_dm_incidence', table: 's_dm_new', label: 'ผู้ป่วยเบาหวานรายใหม่' },
+  { kpiCode: 'cvd_risk_screen', table: 's_kpi_cvd_risk', label: 'คัดกรองความเสี่ยง CVD' },
+  { kpiCode: 'ckd_screen', table: 's_kpi_ckd_screen', label: 'คัดกรองภาวะไตเสื่อม CKD' },
+  { kpiCode: 'new_dm_incidence', table: 's_dm_incidence', label: 'ผู้ป่วยเบาหวานรายใหม่' },
   { kpiCode: 'ncd_mortality', table: 's_ncd_death', label: 'อัตราการเสียชีวิตจาก NCDs' },
 ];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // SSRF Guard: Strictly allow HTTPS requests to official *.moph.go.th domains only
 function validateMophUrl(rawUrl: string): URL | null {
@@ -141,10 +148,55 @@ function toFiniteNumber(val: unknown): number | null {
   return null;
 }
 
+function extractRowNumbers(row: Record<string, unknown>): {
+  target: number | null;
+  result: number | null;
+  directRate: number | null;
+} {
+  const primaryTarget =
+    toFiniteNumber(row.target) ??
+    toFiniteNumber(row.target_pop) ??
+    toFiniteNumber(row.denominator) ??
+    toFiniteNumber(row.b_year_target) ??
+    toFiniteNumber(row.pop_target) ??
+    toFiniteNumber(row.n_target);
+  const primaryResult =
+    toFiniteNumber(row.result) ??
+    toFiniteNumber(row.numerator) ??
+    toFiniteNumber(row.outcome) ??
+    toFiniteNumber(row.screened) ??
+    toFiniteNumber(row.controlled) ??
+    toFiniteNumber(row.n_result);
+
+  // District hospitals (e.g., 10812 in s_dm_control / s_ht_control) report clinic totals in target1 / result1
+  const target =
+    primaryTarget !== null && primaryTarget > 0
+      ? primaryTarget
+      : toFiniteNumber(row.target1) ?? primaryTarget;
+  const result =
+    primaryTarget !== null && primaryTarget > 0
+      ? primaryResult
+      : toFiniteNumber(row.result1) ?? primaryResult;
+
+  const directRate =
+    toFiniteNumber(row.rate) ??
+    toFiniteNumber(row.percent) ??
+    toFiniteNumber(row.pct) ??
+    toFiniteNumber(row.kpi_value);
+
+  return { target, result, directRate };
+}
+
 function aggregateRowsForDistrict(
   rows: Array<Record<string, unknown>>,
   amphurCode: string
-): { targetPop: number; resultCount: number; rate: number; matchedRows: number } | null {
+): {
+  targetPop: number;
+  resultCount: number;
+  rate: number;
+  matchedRows: number;
+  unitBreakdown: Record<string, { targetPop: number; resultCount: number; rate: number }>;
+} | null {
   const filtered = rows.filter((row) => {
     const area = String(row.areacode ?? row.area_code ?? row.ampur ?? row.amphur ?? '');
     const hosp = String(row.hospcode ?? row.hcode ?? row.hosp_code ?? '');
@@ -157,34 +209,48 @@ function aggregateRowsForDistrict(
 
   let targetSum = 0;
   let resultSum = 0;
-  let rateOnlyValues: number[] = [];
+  const rateOnlyValues: number[] = [];
+  const unitBuckets = new Map<string, { target: number; result: number; rates: number[] }>();
 
   for (const row of filtered) {
-    const target =
-      toFiniteNumber(row.target) ??
-      toFiniteNumber(row.target_pop) ??
-      toFiniteNumber(row.denominator) ??
-      toFiniteNumber(row.b_year_target) ??
-      toFiniteNumber(row.pop_target) ??
-      toFiniteNumber(row.n_target);
-    const result =
-      toFiniteNumber(row.result) ??
-      toFiniteNumber(row.numerator) ??
-      toFiniteNumber(row.outcome) ??
-      toFiniteNumber(row.screened) ??
-      toFiniteNumber(row.controlled) ??
-      toFiniteNumber(row.n_result);
-    const directRate =
-      toFiniteNumber(row.rate) ??
-      toFiniteNumber(row.percent) ??
-      toFiniteNumber(row.pct) ??
-      toFiniteNumber(row.kpi_value);
+    const { target, result, directRate } = extractRowNumbers(row);
+    const hosp = String(row.hospcode ?? row.hcode ?? row.hosp_code ?? '').trim();
 
-    if (target !== null && result !== null) {
+    if (hosp && !unitBuckets.has(hosp)) {
+      unitBuckets.set(hosp, { target: 0, result: 0, rates: [] });
+    }
+    const bucket = hosp ? unitBuckets.get(hosp)! : null;
+
+    if (target !== null && result !== null && target > 0) {
       targetSum += target;
       resultSum += result;
+      if (bucket) {
+        bucket.target += target;
+        bucket.result += result;
+      }
     } else if (directRate !== null) {
       rateOnlyValues.push(directRate);
+      if (bucket) {
+        bucket.rates.push(directRate);
+      }
+    }
+  }
+
+  const unitBreakdown: Record<string, { targetPop: number; resultCount: number; rate: number }> = {};
+  for (const [hosp, b] of unitBuckets.entries()) {
+    if (b.target > 0) {
+      unitBreakdown[hosp] = {
+        targetPop: Math.round(b.target),
+        resultCount: Math.round(b.result),
+        rate: Number(((b.result / b.target) * 100).toFixed(2)),
+      };
+    } else if (b.rates.length > 0) {
+      const avg = b.rates.reduce((x, y) => x + y, 0) / b.rates.length;
+      unitBreakdown[hosp] = {
+        targetPop: 0,
+        resultCount: 0,
+        rate: Number(avg.toFixed(2)),
+      };
     }
   }
 
@@ -194,6 +260,7 @@ function aggregateRowsForDistrict(
       resultCount: Math.round(resultSum),
       rate: Number(((resultSum / targetSum) * 100).toFixed(2)),
       matchedRows: filtered.length,
+      unitBreakdown,
     };
   }
   if (rateOnlyValues.length > 0) {
@@ -203,6 +270,7 @@ function aggregateRowsForDistrict(
       resultCount: 0,
       rate: Number(avg.toFixed(2)),
       matchedRows: filtered.length,
+      unitBreakdown,
     };
   }
   return null;
@@ -214,6 +282,56 @@ interface HdcSyncParams {
   amphurCode: string;
   fiscalYear: string;
   customEndpoints?: Record<string, string>;
+  kpiTables?: Record<string, string>;
+}
+
+async function fetchHdcReport(
+  validatedUrl: URL,
+  usePostReportData: boolean,
+  bodyPayload: { tableName: string; year: string; province: string }
+): Promise<Response> {
+  const attempt = async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12_000);
+    try {
+      if (usePostReportData) {
+        return await fetch(validatedUrl.toString(), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'DonPhut-NCDs-Dashboard/1.0',
+          },
+          body: JSON.stringify({
+            tableName: bodyPayload.tableName,
+            year: bodyPayload.year,
+            province: bodyPayload.province,
+            type: 'json',
+            limit: 5000,
+            offset: 0,
+          }),
+          signal: controller.signal,
+        });
+      }
+      return await fetch(validatedUrl.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'DonPhut-NCDs-Dashboard/1.0',
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
+  let resp = await attempt();
+  if (resp.status === 429) {
+    await sleep(2600);
+    resp = await attempt();
+  }
+  return resp;
 }
 
 async function runHdcSync(params: HdcSyncParams) {
@@ -225,12 +343,14 @@ async function runHdcSync(params: HdcSyncParams) {
       tablesChecked: 0,
       recordsUpdated: 0,
       parsedMetrics: {} as Record<string, { targetPop: number; resultCount: number; rate: number }>,
+      unitMetrics: {} as Record<string, Record<string, { targetPop: number; resultCount: number; rate: number }>>,
       tableReports: [] as Array<{ kpiCode: string; table: string; url: string; ok: boolean; detail: string; matchedRows: number }>,
       message: 'URL ของระบบ HDC ต้องขึ้นต้นด้วย https:// และเป็นโดเมนทางการ *.moph.go.th เท่านั้น',
     };
   }
 
   const parsedMetrics: Record<string, { targetPop: number; resultCount: number; rate: number }> = {};
+  const unitMetrics: Record<string, Record<string, { targetPop: number; resultCount: number; rate: number }>> = {};
   const tableReports: Array<{
     kpiCode: string;
     table: string;
@@ -243,17 +363,23 @@ async function runHdcSync(params: HdcSyncParams) {
   let successCount = 0;
   let totalMatchedRows = 0;
 
-  for (const item of DEFAULT_HDC_TABLES) {
+  for (let i = 0; i < DEFAULT_HDC_TABLES.length; i++) {
+    const item = DEFAULT_HDC_TABLES[i];
+    const requestedTable = params.kpiTables?.[item.kpiCode]?.trim() || item.table;
+    const effectiveTable = LEGACY_TABLE_ALIASES[requestedTable] || requestedTable;
     const overrideUrl = params.customEndpoints?.[item.kpiCode]?.trim();
-    const candidateUrl = overrideUrl
-      ? overrideUrl
-      : `${cleanBase}/api/report_data?table=${encodeURIComponent(item.table)}&year=${encodeURIComponent(params.fiscalYear)}&province=${encodeURIComponent(params.changwatCode)}`;
+
+    const postEndpoint = cleanBase.endsWith('/api/report_data')
+      ? cleanBase
+      : `${cleanBase}/api/report_data`;
+    const candidateUrl = overrideUrl || postEndpoint;
+    const usePostReportData = !overrideUrl;
 
     const validated = validateMophUrl(candidateUrl);
     if (!validated) {
       tableReports.push({
         kpiCode: item.kpiCode,
-        table: item.table,
+        table: effectiveTable,
         url: candidateUrl,
         ok: false,
         detail: 'ไม่อนุญาต URL นอกโดเมน *.moph.go.th',
@@ -262,27 +388,33 @@ async function runHdcSync(params: HdcSyncParams) {
       continue;
     }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 7000);
+    // Polite throttling for opendata.moph.go.th Cloudflare rate limits
+    if (i > 0 && usePostReportData) {
+      await sleep(1150);
+    }
 
     try {
-      const resp = await fetch(validated.toString(), {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'DonPhut-NCDs-Dashboard/1.0',
-        },
-        signal: controller.signal,
+      const resp = await fetchHdcReport(validated, usePostReportData, {
+        tableName: effectiveTable,
+        year: params.fiscalYear,
+        province: params.changwatCode,
       });
-      clearTimeout(timeout);
 
       if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        let detailMsg = `HTTP ${resp.status} จากเซิร์ฟเวอร์ต้นทาง`;
+        try {
+          const errJson = JSON.parse(errBody) as { message?: string };
+          if (errJson.message) detailMsg = `${errJson.message} (HTTP ${resp.status})`;
+        } catch {
+          if (resp.status === 429) detailMsg = 'ต้นทางจำกัดความถี่ชั่วคราว (HTTP 429)';
+        }
         tableReports.push({
           kpiCode: item.kpiCode,
-          table: item.table,
+          table: effectiveTable,
           url: validated.toString(),
           ok: false,
-          detail: `HTTP ${resp.status} จากเซิร์ฟเวอร์ต้นทาง`,
+          detail: detailMsg,
           matchedRows: 0,
         });
         continue;
@@ -292,7 +424,7 @@ async function runHdcSync(params: HdcSyncParams) {
       if (!contentType.includes('json')) {
         tableReports.push({
           kpiCode: item.kpiCode,
-          table: item.table,
+          table: effectiveTable,
           url: validated.toString(),
           ok: false,
           detail: 'รูปแบบตอบกลับไม่ใช่ JSON (อาจเป็นหน้า HTML หรือปิดปรับปรุง)',
@@ -308,7 +440,7 @@ async function runHdcSync(params: HdcSyncParams) {
       if (!agg) {
         tableReports.push({
           kpiCode: item.kpiCode,
-          table: item.table,
+          table: effectiveTable,
           url: validated.toString(),
           ok: false,
           detail: `ดึง JSON ได้ ${rows.length} แถว แต่ไม่พบข้อมูลรหัสอำเภอ ${params.amphurCode}`,
@@ -324,23 +456,27 @@ async function runHdcSync(params: HdcSyncParams) {
         resultCount: agg.resultCount,
         rate: agg.rate,
       };
+      for (const [hosp, metric] of Object.entries(agg.unitBreakdown)) {
+        if (!unitMetrics[hosp]) unitMetrics[hosp] = {};
+        unitMetrics[hosp][item.kpiCode] = metric;
+      }
+
       tableReports.push({
         kpiCode: item.kpiCode,
-        table: item.table,
+        table: effectiveTable,
         url: validated.toString(),
         ok: true,
-        detail: `พบ ${agg.matchedRows} แถว (อัตรา ${agg.rate}%)`,
+        detail: `พบ ${agg.matchedRows} แถว · ${Object.keys(agg.unitBreakdown).length} หน่วยบริการ (อัตรา ${agg.rate}%)`,
         matchedRows: agg.matchedRows,
       });
     } catch (err) {
-      clearTimeout(timeout);
       const isTimeout = err instanceof Error && err.name === 'AbortError';
       tableReports.push({
         kpiCode: item.kpiCode,
-        table: item.table,
+        table: effectiveTable,
         url: validated.toString(),
         ok: false,
-        detail: isTimeout ? 'หมดเวลาเชื่อมต่อ (Timeout 7 วินาที)' : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ HDC ต้นทางได้',
+        detail: isTimeout ? 'หมดเวลาเชื่อมต่อ (Timeout 12 วินาที)' : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ HDC ต้นทางได้',
         matchedRows: 0,
       });
     }
@@ -357,7 +493,7 @@ async function runHdcSync(params: HdcSyncParams) {
     status === 'success'
       ? `ซิงค์ข้อมูลจาก HDC Open Data สำเร็จครบทั้ง ${successCount} ตัวชี้วัด (${totalMatchedRows} แถว)`
       : status === 'partial'
-      ? `ซิงค์สำเร็จบางส่วน ${successCount}/${DEFAULT_HDC_TABLES.length} ตัวชี้วัด กรุณาตรวจสอบตารางที่เชื่อมต่อไม่ได้หรือนำเข้า CSV สำรอง`
+      ? `ซิงค์สำเร็จจาก HDC Open Data ${successCount}/${DEFAULT_HDC_TABLES.length} ตัวชี้วัด (${totalMatchedRows} แถว) — อีก ${DEFAULT_HDC_TABLES.length - successCount} ตารางไม่มีบน Open Data กลาง สามารถเสริมด้วยไฟล์ CSV ได้`
       : `ไม่สามารถดึงข้อมูลจาก HDC Open Data ได้ (${DEFAULT_HDC_TABLES.length} ตารางไม่ตอบสนอง) กรุณาตรวจสอบ Endpoint ของจังหวัด/เขต หรือใช้การนำเข้าไฟล์ CSV/JSON สำรอง`;
 
   return {
@@ -365,6 +501,7 @@ async function runHdcSync(params: HdcSyncParams) {
     tablesChecked: DEFAULT_HDC_TABLES.length,
     recordsUpdated: totalMatchedRows,
     parsedMetrics,
+    unitMetrics,
     tableReports,
     message,
   };
@@ -525,6 +662,7 @@ const HdcSyncSchema = z.object({
   amphurCode: z.string().regex(/^\d{4,6}$/).default('1907'),
   fiscalYear: z.string().min(4).max(10).default('2569'),
   customEndpoints: z.record(z.string(), z.string().max(300)).optional(),
+  kpiTables: z.record(z.string(), z.string().max(80)).optional(),
 });
 
 const TelegramSendSchema = z.object({
@@ -612,6 +750,54 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, messageId: result.messageId });
+  });
+
+  // Fast single-table HDC Open Data connection test
+  app.post('/api/hdc/test', requireAuth, async (req, res) => {
+    const parsed = HdcSyncSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'ค่าพารามิเตอร์ HDC Open Data ไม่ถูกต้อง' });
+      return;
+    }
+    const cleanBase = parsed.data.baseUrl.replace(/\/+$/, '');
+    const postEndpoint = cleanBase.endsWith('/api/report_data')
+      ? cleanBase
+      : `${cleanBase}/api/report_data`;
+    const validated = validateMophUrl(postEndpoint);
+    if (!validated) {
+      res.status(400).json({ error: 'URL ของระบบ HDC ต้องขึ้นต้นด้วย https:// และเป็นโดเมนทางการ *.moph.go.th เท่านั้น' });
+      return;
+    }
+
+    try {
+      const resp = await fetchHdcReport(validated, true, {
+        tableName: 's_dm_screen',
+        year: parsed.data.fiscalYear,
+        province: parsed.data.changwatCode,
+      });
+      if (!resp.ok) {
+        res.status(502).json({ ok: false, error: `เซิร์ฟเวอร์ HDC ตอบกลับ HTTP ${resp.status}` });
+        return;
+      }
+      const json = (await resp.json()) as unknown;
+      const rows = extractRows(json);
+      const agg = aggregateRowsForDistrict(rows, parsed.data.amphurCode);
+      res.json({
+        ok: Boolean(agg),
+        totalRows: rows.length,
+        matchedRows: agg?.matchedRows ?? 0,
+        hospcodes: agg ? Object.keys(agg.unitBreakdown) : [],
+        sampleRate: agg?.rate ?? null,
+        message: agg
+          ? `เชื่อมต่อสำเร็จ · พบข้อมูลจังหวัด ${rows.length.toLocaleString()} แถว · อำเภอ ${parsed.data.amphurCode} จำนวน ${agg.matchedRows} แถว (${Object.keys(agg.unitBreakdown).length} หน่วยบริการ)`
+          : `เชื่อมต่อได้ (${rows.length} แถว) แต่ไม่พบข้อมูลอำเภอ ${parsed.data.amphurCode} ในปี ${parsed.data.fiscalYear}`,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ HDC Open Data ได้',
+      });
+    }
   });
 
   // HDC Open Data real proxy sync
