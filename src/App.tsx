@@ -4,8 +4,11 @@ import {
   Activity,
   ArrowLeftRight,
   BarChart3,
+  CalendarDays,
   CheckCircle2,
+  ClipboardCheck,
   Database,
+  Eye,
   FileDown,
   Layers,
   LineChart,
@@ -17,6 +20,8 @@ import {
   X,
   AlertCircle,
 } from 'lucide-react';
+import { ActionPlanView } from './components/ActionPlanView';
+import { CalendarScheduleView } from './components/CalendarScheduleView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OverviewView } from './components/OverviewView';
 import { ReportPrintView } from './components/ReportPrintView';
@@ -31,12 +36,16 @@ import {
   ensureUserProfile,
   initializeDefaultKpisAndSettings,
   initializeMissingServicePlanKpis,
+  isAdminAccount,
   loadAllWorkspaceData,
   seedBaselineSnapshotsExplicit,
 } from './lib/firestore-service';
 import {
+  isEventDueSoon,
   isServicePlanGroup,
+  type ActionPlanRecord,
   type AppSettingRecord,
+  type CalendarEventRecord,
   type KpiTargetRecord,
   type NcdSnapshotRecord,
   type SyncLogRecord,
@@ -48,20 +57,51 @@ type NavTab =
   | 'compare'
   | 'service_plan'
   | 'trends'
+  | 'actions'
   | 'analysis'
+  | 'calendar'
+  | 'report'
   | 'sync'
-  | 'targets'
-  | 'report';
+  | 'targets';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'overview', label: 'ภาพรวมอำเภอ', icon: BarChart3 },
-  { id: 'compare', label: 'เปรียบเทียบ 7 หน่วยบริการ', icon: ArrowLeftRight },
-  { id: 'service_plan', label: 'Service Plan 4 สาขา', icon: Layers },
-  { id: 'trends', label: 'แนวโน้ม & หน่วยบริการ', icon: LineChart },
-  { id: 'analysis', label: 'วิเคราะห์รายสัปดาห์', icon: Sparkles },
-  { id: 'sync', label: 'ซิงค์ HDC & นำเข้า', icon: Database },
-  { id: 'targets', label: 'เกณฑ์เป้า & Telegram', icon: SlidersHorizontal },
-  { id: 'report', label: 'รายงาน PDF ภาษาไทย', icon: FileDown },
+interface NavGroup {
+  label: string;
+  adminOnly?: boolean;
+  items: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }>;
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'ติดตามผลงาน',
+    items: [
+      { id: 'overview', label: 'ภาพรวมอำเภอ', icon: BarChart3 },
+      { id: 'compare', label: 'เปรียบเทียบ 7 หน่วยบริการ', icon: ArrowLeftRight },
+      { id: 'service_plan', label: 'Service Plan 4 สาขา', icon: Layers },
+      { id: 'trends', label: 'แนวโน้ม & หน่วยบริการ', icon: LineChart },
+    ],
+  },
+  {
+    label: 'เร่งรัด & วิเคราะห์',
+    items: [
+      { id: 'actions', label: 'แผนแก้ไขตกเกณฑ์', icon: ClipboardCheck },
+      { id: 'analysis', label: 'วิเคราะห์รายสัปดาห์', icon: Sparkles },
+    ],
+  },
+  {
+    label: 'กำหนดการ & รายงาน',
+    items: [
+      { id: 'calendar', label: 'ปฏิทิน & กำหนดส่งรายงาน', icon: CalendarDays },
+      { id: 'report', label: 'รายงาน PDF / Excel', icon: FileDown },
+    ],
+  },
+  {
+    label: 'จัดการระบบ',
+    adminOnly: true,
+    items: [
+      { id: 'sync', label: 'ซิงค์ HDC & นำเข้า', icon: Database },
+      { id: 'targets', label: 'เกณฑ์เป้า & Telegram', icon: SlidersHorizontal },
+    ],
+  },
 ];
 
 const NAV_LABELS: Record<NavTab, string> = {
@@ -69,10 +109,12 @@ const NAV_LABELS: Record<NavTab, string> = {
   compare: 'เปรียบเทียบ 7 หน่วยบริการ',
   service_plan: 'ข้อมูลตอบสนอง Service Plan 4 สาขา',
   trends: 'แนวโน้ม & หน่วยบริการ',
+  actions: 'แผนแก้ไขตัวชี้วัดตกเกณฑ์รายหน่วยบริการ',
   analysis: 'วิเคราะห์รายสัปดาห์',
+  calendar: 'ปฏิทิน & กำหนดส่งรายงานประจำเดือน',
   sync: 'ซิงค์ HDC & นำเข้า',
   targets: 'เกณฑ์เป้า & Telegram',
-  report: 'รายงาน PDF ภาษาไทย',
+  report: 'รายงาน PDF / Excel ภาษาไทย',
 };
 
 function DashboardShell() {
@@ -83,6 +125,7 @@ function DashboardShell() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [selectedFiscalYear, setSelectedFiscalYear] = useState<string>('all');
 
   const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -90,9 +133,13 @@ function DashboardShell() {
   const [snapshots, setSnapshots] = useState<NcdSnapshotRecord[]>([]);
   const [reports, setReports] = useState<WeeklyReportRecord[]>([]);
   const [syncLogs, setSyncLogs] = useState<SyncLogRecord[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventRecord[]>([]);
+  const [actionPlans, setActionPlans] = useState<ActionPlanRecord[]>([]);
   const [settings, setSettings] = useState<AppSettingRecord | null>(null);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const isAdminUser = useMemo(() => isAdminAccount(user), [user]);
 
   const showToast = useCallback((type: 'success' | 'error', message: string) => {
     setToast({ type, message });
@@ -119,24 +166,29 @@ function DashboardShell() {
 
   const refreshWorkspace = useCallback(async () => {
     if (!user) return;
+    const admin = isAdminAccount(user);
     setLoadingData(true);
     try {
       await ensureUserProfile(user);
-      let data = await loadAllWorkspaceData(user.uid);
-      // Initialize default KPI definitions and district config once for first-time user
-      if (data.kpis.length === 0 || !data.settings) {
-        await initializeDefaultKpisAndSettings(user.uid);
-        data = await loadAllWorkspaceData(user.uid);
-      } else {
-        const addedSp = await initializeMissingServicePlanKpis(user.uid, data.kpis);
-        if (addedSp) {
-          data = await loadAllWorkspaceData(user.uid);
+      let data = await loadAllWorkspaceData(user.uid, admin);
+      // Only main admin initializes default KPI definitions and district config
+      if (admin) {
+        if (data.kpis.length === 0 || !data.settings) {
+          await initializeDefaultKpisAndSettings(user.uid);
+          data = await loadAllWorkspaceData(user.uid, admin);
+        } else {
+          const addedSp = await initializeMissingServicePlanKpis(user.uid, data.kpis);
+          if (addedSp) {
+            data = await loadAllWorkspaceData(user.uid, admin);
+          }
         }
       }
       setKpis(data.kpis);
       setSnapshots(data.snapshots);
       setReports(data.reports);
       setSyncLogs(data.syncLogs);
+      setCalendarEvents(data.calendarEvents);
+      setActionPlans(data.actionPlans);
       setSettings(data.settings);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -154,6 +206,8 @@ function DashboardShell() {
       setSnapshots([]);
       setReports([]);
       setSyncLogs([]);
+      setCalendarEvents([]);
+      setActionPlans([]);
       setSettings(null);
     }
   }, [authReady, user, refreshWorkspace]);
@@ -178,7 +232,7 @@ function DashboardShell() {
   };
 
   const handleSeedBaseline = async () => {
-    if (!user) return;
+    if (!user || !isAdminUser) return;
     setSeeding(true);
     try {
       await seedBaselineSnapshotsExplicit(user.uid);
@@ -191,13 +245,64 @@ function DashboardShell() {
     }
   };
 
+  const availableFiscalYears = useMemo(() => {
+    const years = new Set<string>();
+    for (const s of snapshots) if (s.fiscalYear) years.add(s.fiscalYear);
+    for (const p of actionPlans) if (p.fiscalYear) years.add(p.fiscalYear);
+    if (settings?.fiscalYear) years.add(settings.fiscalYear);
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [snapshots, actionPlans, settings?.fiscalYear]);
+
+  const filteredSnapshots = useMemo(
+    () =>
+      selectedFiscalYear === 'all'
+        ? snapshots
+        : snapshots.filter((s) => s.fiscalYear === selectedFiscalYear),
+    [snapshots, selectedFiscalYear]
+  );
+
+  const filteredActionPlans = useMemo(
+    () =>
+      selectedFiscalYear === 'all'
+        ? actionPlans
+        : actionPlans.filter((p) => p.fiscalYear === selectedFiscalYear),
+    [actionPlans, selectedFiscalYear]
+  );
+
+  const filteredReports = useMemo(() => {
+    if (selectedFiscalYear === 'all') return reports;
+    const validSnapIds = new Set(filteredSnapshots.map((s) => s.id));
+    return reports.filter((r) => validSnapIds.has(r.snapshotId));
+  }, [reports, filteredSnapshots, selectedFiscalYear]);
+
   const coreKpis = useMemo(
     () => kpis.filter((k) => !isServicePlanGroup(k.group)),
     [kpis]
   );
-  const latestSnapshot = snapshots[0] || null;
-  const prevSnapshot = snapshots[1] || null;
-  const latestReport = reports[0] || null;
+  const dueSoonCalendarCount = useMemo(
+    () => calendarEvents.filter((ev) => isEventDueSoon(ev)).length,
+    [calendarEvents]
+  );
+  const openActionPlanCount = useMemo(
+    () =>
+      filteredActionPlans.filter((p) => p.status === 'open' || p.status === 'in_progress').length,
+    [filteredActionPlans]
+  );
+  const visibleNavGroups = useMemo(
+    () => NAV_GROUPS.filter((g) => !g.adminOnly || isAdminUser),
+    [isAdminUser]
+  );
+
+  // Guard admin-only routes if viewer signs in
+  useEffect(() => {
+    if (!isAdminUser && (activeTab === 'sync' || activeTab === 'targets')) {
+      setActiveTab('overview');
+    }
+  }, [isAdminUser, activeTab]);
+
+  const latestSnapshot = filteredSnapshots[0] || null;
+  const prevSnapshot = filteredSnapshots[1] || null;
+  const latestReport = filteredReports[0] || null;
 
   if (!authReady) {
     return (
@@ -264,34 +369,62 @@ function DashboardShell() {
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1" aria-label="เมนูหลัก">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#F0FDFA] text-[#0F766E]'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+        <nav className="flex-1 p-3 space-y-4 overflow-y-auto" aria-label="เมนูหลัก">
+          {visibleNavGroups.map((group) => (
+            <div key={group.label} className="space-y-1">
+              <div className="px-3 pb-1 text-[11px] font-semibold text-slate-400 tracking-wide">
+                {group.label}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                const badgeCount =
+                  item.id === 'calendar'
+                    ? dueSoonCalendarCount
+                    : item.id === 'actions'
+                      ? openActionPlanCount
+                      : 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#F0FDFA] text-[#0F766E]'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate flex-1 text-left">{item.label}</span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={`text-[11px] font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded shrink-0 ${
+                          item.id === 'actions'
+                            ? 'bg-[#FEF2F2] text-[#B91C1C]'
+                            : 'bg-[#FEF3C7] text-[#B45309]'
+                        }`}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="p-4 border-t border-slate-200 space-y-3">
-          <div className="text-xs">
+          <div className="text-xs space-y-1">
             <div className="font-medium text-slate-900 truncate">
               {user.displayName || 'เจ้าหน้าที่ NCDs'}
             </div>
             <div className="text-slate-500 truncate">{user.email}</div>
+            <div className="inline-flex items-center gap-1 pt-0.5 text-[11px] font-medium text-[#0F766E]">
+              {!isAdminUser && <Eye className="w-3 h-3" />}
+              {isAdminUser ? 'สิทธิ์: ผู้ดูแลระบบหลัก (แก้ไขได้)' : 'สิทธิ์: ทีมงาน (ดูอย่างเดียว)'}
+            </div>
           </div>
           <button
             onClick={() => void handleSignOut()}
@@ -321,31 +454,58 @@ function DashboardShell() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-[#F0FDFA] text-[#0F766E]'
-                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
+            <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
+              {visibleNavGroups.map((group) => (
+                <div key={group.label} className="space-y-1">
+                  <div className="px-3 pb-1 text-[11px] font-semibold text-slate-400 tracking-wide">
+                    {group.label}
+                  </div>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    const badgeCount =
+                      item.id === 'calendar'
+                        ? dueSoonCalendarCount
+                        : item.id === 'actions'
+                          ? openActionPlanCount
+                          : 0;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-[#F0FDFA] text-[#0F766E]'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left truncate">{item.label}</span>
+                        {badgeCount > 0 && (
+                          <span
+                            className={`text-[11px] font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded shrink-0 ${
+                              item.id === 'actions'
+                                ? 'bg-[#FEF2F2] text-[#B91C1C]'
+                                : 'bg-[#FEF3C7] text-[#B45309]'
+                            }`}
+                          >
+                            {badgeCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </nav>
-            <div className="p-4 border-t border-slate-200">
+            <div className="p-4 border-t border-slate-200 space-y-2">
+              <div className="text-[11px] font-medium text-[#0F766E]">
+                {isAdminUser ? 'สิทธิ์: ผู้ดูแลระบบหลัก' : 'สิทธิ์: ทีมงาน (ดูอย่างเดียว)'}
+              </div>
               <button
                 onClick={() => void handleSignOut()}
                 className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 border border-slate-200 text-xs font-medium text-slate-700 rounded-lg hover:bg-slate-50"
@@ -360,8 +520,8 @@ function DashboardShell() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumbs left + 1-2 action buttons right */}
-        <header className="no-print h-14 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
+        {/* Top Bar Contract: Breadcrumbs left + Fiscal Year filter + action buttons right */}
+        <header className="no-print min-h-14 bg-white border-b border-slate-200 px-4 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileMenuOpen(true)}
@@ -382,17 +542,36 @@ function DashboardShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => setActiveTab('sync')}
-              className="px-3.5 py-1.5 border border-slate-300 bg-white text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              ซิงค์ HDC
-            </button>
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+              <span className="hidden md:inline whitespace-nowrap">ปีงบฯ</span>
+              <select
+                value={selectedFiscalYear}
+                onChange={(e) => setSelectedFiscalYear(e.target.value)}
+                aria-label="เลือกปีงบประมาณ"
+                className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer"
+              >
+                <option value="all">ทุกปีงบประมาณ</option>
+                {availableFiscalYears.map((fy) => (
+                  <option key={fy} value={fy}>
+                    {fy}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {isAdminUser && (
+              <button
+                onClick={() => setActiveTab('sync')}
+                className="px-3 py-1.5 border border-slate-300 bg-white text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                ซิงค์ HDC
+              </button>
+            )}
             <button
               onClick={() => setActiveTab('report')}
-              className="px-3.5 py-1.5 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] transition-colors whitespace-nowrap shrink-0"
+              className="px-3 py-1.5 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] transition-colors whitespace-nowrap shrink-0"
             >
-              ออก PDF
+              ออกรายงาน
             </button>
           </div>
         </header>
@@ -414,11 +593,13 @@ function DashboardShell() {
               {activeTab === 'overview' && (
                 <OverviewView
                   kpis={coreKpis}
+                  snapshots={filteredSnapshots}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
                   onNavigateTab={(tab) => setActiveTab(tab)}
                   onSeedBaseline={handleSeedBaseline}
                   seeding={seeding}
+                  canEdit={isAdminUser}
                 />
               )}
               {activeTab === 'compare' && (
@@ -426,12 +607,13 @@ function DashboardShell() {
                   kpis={coreKpis}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
-                  onNavigateSync={() => setActiveTab('sync')}
+                  onNavigateSync={() => setActiveTab(isAdminUser ? 'sync' : 'overview')}
                 />
               )}
               {activeTab === 'service_plan' && (
                 <ServicePlanView
                   uid={user.uid}
+                  canEdit={isAdminUser}
                   kpis={kpis}
                   latestSnapshot={latestSnapshot}
                   settings={settings}
@@ -439,20 +621,45 @@ function DashboardShell() {
                   onToast={showToast}
                 />
               )}
-              {activeTab === 'trends' && <TrendsView kpis={kpis} snapshots={snapshots} />}
+              {activeTab === 'trends' && <TrendsView kpis={kpis} snapshots={filteredSnapshots} />}
+              {activeTab === 'actions' && (
+                <ActionPlanView
+                  uid={user.uid}
+                  canEdit={isAdminUser}
+                  kpis={kpis}
+                  latestSnapshot={latestSnapshot}
+                  actionPlans={filteredActionPlans}
+                  settings={settings}
+                  selectedFiscalYear={selectedFiscalYear}
+                  onNavigateCalendar={() => setActiveTab('calendar')}
+                  onRefresh={refreshWorkspace}
+                  onToast={showToast}
+                />
+              )}
               {activeTab === 'analysis' && (
                 <WeeklyAnalysisView
                   uid={user.uid}
+                  canEdit={isAdminUser}
                   kpis={coreKpis}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
-                  reports={reports}
+                  reports={filteredReports}
                   settings={settings}
                   onRefresh={refreshWorkspace}
                   onToast={showToast}
                 />
               )}
-              {activeTab === 'sync' && (
+              {activeTab === 'calendar' && (
+                <CalendarScheduleView
+                  uid={user.uid}
+                  canEdit={isAdminUser}
+                  events={calendarEvents}
+                  settings={settings}
+                  onRefresh={refreshWorkspace}
+                  onToast={showToast}
+                />
+              )}
+              {isAdminUser && activeTab === 'sync' && (
                 <SyncImportView
                   uid={user.uid}
                   kpis={coreKpis}
@@ -465,7 +672,7 @@ function DashboardShell() {
                   onToast={showToast}
                 />
               )}
-              {activeTab === 'targets' && (
+              {isAdminUser && activeTab === 'targets' && (
                 <TargetsTelegramView
                   uid={user.uid}
                   kpis={kpis}

@@ -16,6 +16,7 @@ import {
 
 interface Props {
   uid: string;
+  canEdit?: boolean;
   kpis: KpiTargetRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   prevSnapshot: NcdSnapshotRecord | null;
@@ -33,6 +34,7 @@ const STATUS_COLOR: Record<KpiStatus, string> = {
 
 export const WeeklyAnalysisView: React.FC<Props> = ({
   uid,
+  canEdit = true,
   kpis,
   latestSnapshot,
   prevSnapshot,
@@ -235,18 +237,20 @@ export const WeeklyAnalysisView: React.FC<Props> = ({
             เปรียบเทียบการเปลี่ยนแปลงรายสัปดาห์ (WoW) พร้อมสร้างบทสรุปผู้บริหารสำหรับประชุม คปสอ. ดอนพุด
           </p>
         </div>
-        <button
-          onClick={() => void handleRunAiAnalysis()}
-          disabled={analyzing || !latestSnapshot}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0F766E] text-white text-sm font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-        >
-          {analyzing ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Sparkles className="w-4 h-4" />
-          )}
-          {analyzing ? 'กำลังวิเคราะห์ด้วย AI...' : 'วิเคราะห์แนวโน้มด้วย AI'}
-        </button>
+        {canEdit && (
+          <button
+            onClick={() => void handleRunAiAnalysis()}
+            disabled={analyzing || !latestSnapshot}
+            className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0F766E] text-white text-sm font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {analyzing ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+            {analyzing ? 'กำลังวิเคราะห์ด้วย AI...' : 'วิเคราะห์แนวโน้มด้วย AI'}
+          </button>
+        )}
       </div>
 
       {/* Latest executive report */}
@@ -269,18 +273,20 @@ export const WeeklyAnalysisView: React.FC<Props> = ({
                 {latestReport.headlineTh || 'รายงานสรุปแนวโน้ม NCDs ประจำสัปดาห์'}
               </h3>
             </div>
-            <button
-              onClick={() => void handleSendTelegramReport(latestReport)}
-              disabled={sendingId === latestReport.id}
-              className="inline-flex items-center gap-2 px-3.5 py-2 border border-slate-300 text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {sendingId === latestReport.id ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Send className="w-3.5 h-3.5" />
-              )}
-              ส่งสรุปเข้า Telegram
-            </button>
+            {canEdit && (
+              <button
+                onClick={() => void handleSendTelegramReport(latestReport)}
+                disabled={sendingId === latestReport.id}
+                className="inline-flex items-center gap-2 px-3.5 py-2 border border-slate-300 text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {sendingId === latestReport.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                ส่งสรุปเข้า Telegram
+              </button>
+            )}
           </div>
 
           <p className="text-sm text-slate-700 leading-relaxed">{latestReport.summaryTh}</p>
@@ -399,14 +405,16 @@ export const WeeklyAnalysisView: React.FC<Props> = ({
                     {rep.summaryTh}
                   </p>
                 </div>
-                <button
-                  onClick={() => void handleSendTelegramReport(rep)}
-                  disabled={sendingId === rep.id}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 text-xs font-medium text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
-                >
-                  <Send className="w-3 h-3" />
-                  ส่งซ้ำ
-                </button>
+                {canEdit && (
+                  <button
+                    onClick={() => void handleSendTelegramReport(rep)}
+                    disabled={sendingId === rep.id}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 text-xs font-medium text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    <Send className="w-3 h-3" />
+                    ส่งซ้ำ
+                  </button>
+                )}
               </div>
             ))}
           </div>

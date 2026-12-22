@@ -4,6 +4,8 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Line,
+  LineChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -27,11 +29,13 @@ import {
 
 interface Props {
   kpis: KpiTargetRecord[];
+  snapshots: NcdSnapshotRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   prevSnapshot: NcdSnapshotRecord | null;
-  onNavigateTab: (tab: 'trends' | 'analysis' | 'sync' | 'targets' | 'report') => void;
+  onNavigateTab: (tab: 'trends' | 'analysis' | 'sync' | 'targets' | 'report' | 'actions') => void;
   onSeedBaseline: () => Promise<void>;
   seeding: boolean;
+  canEdit?: boolean;
 }
 
 const STATUS_TEXT_COLOR: Record<KpiStatus, string> = {
@@ -46,13 +50,37 @@ const BAR_FILL_COLOR: Record<KpiStatus, string> = {
   below: '#DC2626',
 };
 
+const TREND_SERIES_PALETTE: Array<{ code: string; color: string; defaultOn: boolean }> = [
+  { code: 'dm_screen', color: '#0F766E', defaultOn: true },
+  { code: 'ht_screen', color: '#0284C7', defaultOn: true },
+  { code: 'dm_hba1c_ctrl', color: '#D97706', defaultOn: true },
+  { code: 'ht_bp_ctrl', color: '#475569', defaultOn: true },
+  { code: 'cvd_risk_screen', color: '#059669', defaultOn: false },
+  { code: 'ckd_screen', color: '#B91C1C', defaultOn: false },
+];
+
+const THAI_SHORT_MONTHS = [
+  'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+  'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+];
+
+function formatThaiMonthYear(dateStr: string): string {
+  const parts = dateStr.split('-');
+  if (parts.length < 2) return dateStr;
+  const yearBeShort = (Number(parts[0]) + 543) % 100;
+  const monthIdx = Number(parts[1]) - 1;
+  return `${THAI_SHORT_MONTHS[monthIdx] || ''} ${String(yearBeShort).padStart(2, '0')}`;
+}
+
 export const OverviewView: React.FC<Props> = ({
   kpis,
+  snapshots,
   latestSnapshot,
   prevSnapshot,
   onNavigateTab,
   onSeedBaseline,
   seeding,
+  canEdit = true,
 }) => {
   const [groupFilter, setGroupFilter] = useState<'all' | KpiGroup>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | KpiStatus>('all');
@@ -60,6 +88,10 @@ export const OverviewView: React.FC<Props> = ({
   const [selectedHospcode, setSelectedHospcode] = useState<string>('all');
   const [selectedKpiCode, setSelectedKpiCode] = useState<string>('dm_screen');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [trendMode, setTrendMode] = useState<'monthly' | 'all_snapshots'>('monthly');
+  const [activeTrendCodes, setActiveTrendCodes] = useState<string[]>(() =>
+    TREND_SERIES_PALETTE.filter((s) => s.defaultOn).map((s) => s.code)
+  );
 
   const activeKpi = useMemo(
     () => kpis.find((k) => k.code === selectedKpiCode) || kpis[0] || null,
@@ -202,6 +234,78 @@ export const OverviewView: React.FC<Props> = ({
       });
   }, [latestSnapshot, activeKpi, tambonFilter]);
 
+  const availableTrendSeries = useMemo(() => {
+    const byCode = new Map(kpis.map((k) => [k.code, k]));
+    return TREND_SERIES_PALETTE.map((item) => {
+      const kpi = byCode.get(item.code);
+      if (!kpi) return null;
+      return { ...item, kpi };
+    }).filter((x): x is { code: string; color: string; defaultOn: boolean; kpi: KpiTargetRecord } => x !== null);
+  }, [kpis]);
+
+  const trend6MonthStats = useMemo(() => {
+    if (!latestSnapshot || snapshots.length === 0) {
+      return { data: [] as Array<Record<string, string | number | null>>, monthCount: 0, snapshotCount: 0, windowStartDate: '' };
+    }
+    const anchor = new Date(`${latestSnapshot.snapshotDate}T00:00:00Z`);
+    const cutoff = new Date(anchor);
+    cutoff.setUTCMonth(cutoff.getUTCMonth() - 5);
+    cutoff.setUTCDate(1);
+    const cutoffStr = Number.isNaN(cutoff.getTime()) ? '' : cutoff.toISOString().slice(0, 10);
+
+    const withinWindow = [...snapshots]
+      .filter((s) => !cutoffStr || s.snapshotDate >= cutoffStr)
+      .sort((a, b) => a.snapshotDate.localeCompare(b.snapshotDate));
+
+    const monthBucket = new Map<string, NcdSnapshotRecord>();
+    for (const snap of withinWindow) {
+      const ym = snap.snapshotDate.slice(0, 7);
+      monthBucket.set(ym, snap); // keeps latest snapshot within each month
+    }
+
+    const chosenSnapshots =
+      trendMode === 'monthly'
+        ? Array.from(monthBucket.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([, s]) => s)
+        : withinWindow;
+
+    const data = chosenSnapshots.map((snap) => {
+      const metricsMap =
+        selectedHospcode === 'all'
+          ? snap.districtMetrics
+          : snap.unitSummaries.find((u) => u.hospcode === selectedHospcode)?.metrics || {};
+      const row: Record<string, string | number | null> = {
+        label:
+          trendMode === 'monthly'
+            ? formatThaiMonthYear(snap.snapshotDate)
+            : formatThaiDate(snap.snapshotDate),
+        period: snap.periodLabel,
+        dateLabel: formatThaiDate(snap.snapshotDate),
+      };
+      for (const s of availableTrendSeries) {
+        row[s.code] = metricsMap[s.code]?.rate ?? null;
+      }
+      return row;
+    });
+
+    return {
+      data,
+      monthCount: monthBucket.size,
+      snapshotCount: withinWindow.length,
+      windowStartDate: cutoffStr,
+    };
+  }, [snapshots, latestSnapshot, trendMode, selectedHospcode, availableTrendSeries]);
+
+  const toggleTrendSeries = (code: string) => {
+    setActiveTrendCodes((prev) => {
+      if (prev.includes(code)) {
+        return prev.length > 1 ? prev.filter((c) => c !== code) : prev;
+      }
+      return [...prev, code];
+    });
+  };
+
   const filteredKpis = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return kpis.filter((kpi) => {
@@ -232,21 +336,27 @@ export const OverviewView: React.FC<Props> = ({
         <p className="text-sm text-slate-600 mb-6 leading-relaxed">
           เริ่มต้นโดยการซิงค์ข้อมูลจาก HDC Open Data ของจังหวัดสระบุรี นำเข้าไฟล์ CSV/JSON ที่ส่งออกจากระบบ HDC หรือสร้างชุดข้อมูลฐานตัวอย่าง 4 สัปดาห์สำหรับทดสอบกราฟและการวิเคราะห์ AI
         </p>
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          <button
-            onClick={() => onNavigateTab('sync')}
-            className="px-5 py-2.5 bg-[#0F766E] text-white text-sm font-medium rounded-lg hover:bg-[#0D5E58] transition-colors whitespace-nowrap shrink-0"
-          >
-            เชื่อมต่อ HDC / นำเข้า CSV
-          </button>
-          <button
-            onClick={() => void onSeedBaseline()}
-            disabled={seeding}
-            className="px-5 py-2.5 bg-white border border-slate-300 text-slate-800 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {seeding ? 'กำลังบันทึกข้อมูลฐาน...' : 'สร้างข้อมูลฐานตัวอย่าง 4 สัปดาห์'}
-          </button>
-        </div>
+        {canEdit ? (
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              onClick={() => onNavigateTab('sync')}
+              className="px-5 py-2.5 bg-[#0F766E] text-white text-sm font-medium rounded-lg hover:bg-[#0D5E58] transition-colors whitespace-nowrap shrink-0"
+            >
+              เชื่อมต่อ HDC / นำเข้า CSV
+            </button>
+            <button
+              onClick={() => void onSeedBaseline()}
+              disabled={seeding}
+              className="px-5 py-2.5 bg-white border border-slate-300 text-slate-800 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {seeding ? 'กำลังบันทึกข้อมูลฐาน...' : 'สร้างข้อมูลฐานตัวอย่าง 4 สัปดาห์'}
+            </button>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500">
+            กรุณารอผู้ดูแลระบบหลัก คปสอ. ดอนพุด ซิงค์ข้อมูลสำหรับปีงบประมาณนี้
+          </p>
+        )}
       </div>
     );
   }
@@ -552,6 +662,175 @@ export const OverviewView: React.FC<Props> = ({
             </span>
           </div>
         </div>
+      </div>
+
+      {/* 6-month longitudinal trend comparison chart */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              {selectedUnit
+                ? `แนวโน้มเปรียบเทียบตัวชี้วัดหลักย้อนหลัง 6 เดือน · ${selectedUnit.shortName}`
+                : 'แนวโน้มเปรียบเทียบตัวชี้วัดหลักย้อนหลัง 6 เดือน (ภาพรวมอำเภอ)'}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              แสดงข้อมูลจริงที่บันทึกในระบบย้อนหลังสูงสุด 6 เดือน (ปัจจุบันมี{' '}
+              <span className="font-mono tabular-nums">{trend6MonthStats.monthCount}</span> เดือน ·{' '}
+              <span className="font-mono tabular-nums">{trend6MonthStats.snapshotCount}</span> รอบบันทึก)
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setTrendMode('monthly')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  trendMode === 'monthly'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                รายเดือน (6 เดือน)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrendMode('all_snapshots')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  trendMode === 'all_snapshots'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ทุกรอบบันทึก
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('trends')}
+              className="px-3 py-2 border border-slate-300 bg-white text-xs font-medium text-slate-700 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              ดูแนวโน้มรายตัว
+            </button>
+          </div>
+        </div>
+
+        {/* Interactive series selector */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+          {availableTrendSeries.map((s) => {
+            const checked = activeTrendCodes.includes(s.code);
+            return (
+              <button
+                key={s.code}
+                type="button"
+                onClick={() => toggleTrendSeries(s.code)}
+                className={`inline-flex items-center gap-1.5 py-1 transition-opacity whitespace-nowrap ${
+                  checked ? 'text-slate-900 font-medium opacity-100' : 'text-slate-400 opacity-70 hover:opacity-100'
+                }`}
+                aria-pressed={checked}
+              >
+                <span
+                  className="w-3 h-0.5 rounded-full inline-block"
+                  style={{ backgroundColor: checked ? s.color : '#CBD5E1' }}
+                />
+                <span>{s.kpi.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="h-72 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart
+              data={trend6MonthStats.data}
+              margin={{ top: 12, right: 20, left: 0, bottom: 8 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+              <XAxis
+                dataKey="label"
+                tick={{ fill: '#334155', fontSize: 12 }}
+                axisLine={{ stroke: '#CBD5E1' }}
+                tickLine={false}
+              />
+              <YAxis
+                tick={{ fill: '#64748B', fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                axisLine={false}
+                tickLine={false}
+                domain={[0, 100]}
+                unit="%"
+              />
+              <Tooltip
+                content={({ active, payload }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = payload[0]?.payload as {
+                    label: string;
+                    period: string;
+                    dateLabel: string;
+                  };
+                  return (
+                    <div className="bg-white border border-slate-200 rounded-lg px-3 py-2.5 text-xs shadow-sm space-y-1.5">
+                      <div className="font-semibold text-slate-900">
+                        {row.label} <span className="font-normal text-slate-500">({row.dateLabel})</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">{row.period}</div>
+                      <div className="space-y-1 pt-0.5 border-t border-slate-100">
+                        {payload.map((entry) => {
+                          const val = typeof entry.value === 'number' ? entry.value : null;
+                          return (
+                            <div
+                              key={String(entry.dataKey)}
+                              className="flex items-center justify-between gap-4 font-mono tabular-nums"
+                            >
+                              <span className="inline-flex items-center gap-1.5 font-sans text-slate-700">
+                                <span
+                                  className="w-2 h-2 rounded-full"
+                                  style={{ backgroundColor: entry.color }}
+                                />
+                                {entry.name}
+                              </span>
+                              <span className="font-medium text-slate-900">
+                                {val !== null ? `${val.toFixed(2)}%` : '-'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              {availableTrendSeries
+                .filter((s) => activeTrendCodes.includes(s.code))
+                .map((s) => (
+                  <Line
+                    key={s.code}
+                    type="monotone"
+                    dataKey={s.code}
+                    name={s.kpi.shortLabel}
+                    stroke={s.color}
+                    strokeWidth={2.25}
+                    dot={{ r: 4, fill: s.color }}
+                    activeDot={{ r: 6 }}
+                    connectNulls
+                  />
+                ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+
+        {trend6MonthStats.monthCount < 6 && (
+          <div className="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+            <span>
+              หมายเหตุ: ขณะนี้มีข้อมูลบันทึกจริง {trend6MonthStats.monthCount} เดือนจากช่วง 6 เดือนล่าสุด เมื่อซิงค์หรือนำเข้าข้อมูลเดือนถัดไป เส้นกราฟจะขยายต่อเนื่องโดยอัตโนมัติ
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigateTab(canEdit ? 'sync' : 'actions')}
+              className="text-[#0F766E] font-medium hover:underline whitespace-nowrap shrink-0"
+            >
+              {canEdit ? 'ซิงค์ / นำเข้าข้อมูลเพิ่ม' : 'ดูแผนแก้ไขตัวชี้วัด'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* High-density KPI ledger table */}

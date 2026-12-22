@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -18,14 +19,22 @@ import {
   DEFAULT_APP_SETTING,
   DEFAULT_KPI_DEFINITIONS,
   DEFAULT_SERVICE_PLAN_KPI_DEFINITIONS,
+  isServicePlanGroup,
+  type ActionPlanRecord,
   type AppSettingRecord,
+  type CalendarEventRecord,
+  type KpiGroup,
   type KpiTargetRecord,
   type NcdSnapshotRecord,
   type SyncLogRecord,
   type WeeklyReportRecord,
 } from './ncd-domain';
 
-const ADMIN_EMAIL = 'banree01747@gmail.com';
+export const ADMIN_EMAIL = 'banree01747@gmail.com';
+
+export function isAdminAccount(user: { email?: string | null; emailVerified?: boolean } | null): boolean {
+  return Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
+}
 
 function safeIdPrefix(uid: string): string {
   return uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'user';
@@ -45,7 +54,7 @@ export async function ensureUserProfile(user: User): Promise<void> {
     const ref = doc(db, 'users', user.uid);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
-      const role = user.email === ADMIN_EMAIL && user.emailVerified ? 'admin' : 'officer';
+      const role = isAdminAccount(user) ? 'admin' : 'officer';
       await setDoc(ref, {
         uid: user.uid,
         displayName: (user.displayName || user.email?.split('@')[0] || 'เจ้าหน้าที่ NCDs').slice(0, 120),
@@ -61,18 +70,23 @@ export async function ensureUserProfile(user: User): Promise<void> {
   }
 }
 
-export async function loadAllWorkspaceData(uid: string): Promise<{
+export async function loadAllWorkspaceData(
+  uid: string,
+  isAdminUser = true
+): Promise<{
   kpis: KpiTargetRecord[];
   snapshots: NcdSnapshotRecord[];
   reports: WeeklyReportRecord[];
   syncLogs: SyncLogRecord[];
   settings: AppSettingRecord | null;
+  calendarEvents: CalendarEventRecord[];
+  actionPlans: ActionPlanRecord[];
 }> {
-  // Fetch KPI targets
+  // Fetch KPI targets (shared district read-only for verified team members)
   const kpiPath = 'kpiTargets';
   let kpis: KpiTargetRecord[] = [];
   try {
-    const q = query(collection(db, kpiPath), where('ownerId', '==', uid), limit(50));
+    const q = query(collection(db, kpiPath), where('ownerId', '>=', ''), limit(60));
     const snap = await getDocs(q);
     kpis = snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<KpiTargetRecord, 'id'>) }))
@@ -85,7 +99,7 @@ export async function loadAllWorkspaceData(uid: string): Promise<{
   const snapPath = 'snapshots';
   let snapshots: NcdSnapshotRecord[] = [];
   try {
-    const q = query(collection(db, snapPath), where('ownerId', '==', uid), limit(40));
+    const q = query(collection(db, snapPath), where('ownerId', '>=', ''), limit(60));
     const snap = await getDocs(q);
     snapshots = snap.docs
       .map((d) => {
@@ -113,7 +127,7 @@ export async function loadAllWorkspaceData(uid: string): Promise<{
   const reportPath = 'weeklyReports';
   let reports: WeeklyReportRecord[] = [];
   try {
-    const q = query(collection(db, reportPath), where('ownerId', '==', uid), limit(25));
+    const q = query(collection(db, reportPath), where('ownerId', '>=', ''), limit(30));
     const snap = await getDocs(q);
     reports = snap.docs
       .map((d) => {
@@ -141,65 +155,141 @@ export async function loadAllWorkspaceData(uid: string): Promise<{
     handleFirestoreError(error, OperationType.LIST, reportPath);
   }
 
-  // Fetch sync logs
-  const logPath = 'syncLogs';
+  // Fetch sync logs (admin/owner only)
   let syncLogs: SyncLogRecord[] = [];
+  if (isAdminUser) {
+    const logPath = 'syncLogs';
+    try {
+      const q = query(collection(db, logPath), where('ownerId', '==', uid), limit(30));
+      const snap = await getDocs(q);
+      syncLogs = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: data.ownerId,
+            source: data.source,
+            status: data.status,
+            endpointUrl: data.endpointUrl,
+            tablesChecked: data.tablesChecked,
+            recordsUpdated: data.recordsUpdated,
+            message: data.message,
+            createdAtMs: toTimestampMs(data.createdAt),
+          } as SyncLogRecord;
+        })
+        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, logPath);
+    }
+  }
+
+  // Fetch settings (admin/owner only — protects Telegram Chat ID)
+  let settings: AppSettingRecord | null = null;
+  if (isAdminUser) {
+    const settingId = `setting_${safeIdPrefix(uid)}`;
+    const settingPath = `settings/${settingId}`;
+    try {
+      const sDoc = await getDoc(doc(db, 'settings', settingId));
+      if (sDoc.exists()) {
+        const data = sDoc.data();
+        settings = {
+          id: sDoc.id,
+          ownerId: data.ownerId,
+          districtName: data.districtName,
+          provinceName: data.provinceName,
+          changwatCode: data.changwatCode,
+          amphurCode: data.amphurCode,
+          healthRegion: data.healthRegion,
+          hdcBaseUrl: data.hdcBaseUrl,
+          fiscalYear: data.fiscalYear,
+          autoSyncEnabled: Boolean(data.autoSyncEnabled),
+          autoSyncHour: Number(data.autoSyncHour ?? 7),
+          telegramEnabled: Boolean(data.telegramEnabled),
+          telegramChatId: data.telegramChatId || '',
+          alertOnBelowTarget: Boolean(data.alertOnBelowTarget),
+          alertWeeklyDigest: Boolean(data.alertWeeklyDigest),
+          customEndpoints: data.customEndpoints || {},
+        };
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, settingPath);
+    }
+  }
+
+  // Fetch calendar events
+  const calPath = 'calendarEvents';
+  let calendarEvents: CalendarEventRecord[] = [];
   try {
-    const q = query(collection(db, logPath), where('ownerId', '==', uid), limit(30));
+    const q = query(collection(db, calPath), where('ownerId', '>=', ''), limit(150));
     const snap = await getDocs(q);
-    syncLogs = snap.docs
+    calendarEvents = snap.docs
       .map((d) => {
         const data = d.data();
         return {
           id: d.id,
           ownerId: data.ownerId,
-          source: data.source,
+          title: data.title,
+          category: data.category,
+          eventDate: data.eventDate,
+          eventTime: data.eventTime || '',
+          location: data.location || '',
+          responsibleUnit: data.responsibleUnit || '',
+          remindDaysBefore: Number(data.remindDaysBefore ?? 3),
           status: data.status,
-          endpointUrl: data.endpointUrl,
-          tablesChecked: data.tablesChecked,
-          recordsUpdated: data.recordsUpdated,
-          message: data.message,
+          notes: data.notes || '',
+          telegramSentAt: data.telegramSentAt || '',
           createdAtMs: toTimestampMs(data.createdAt),
-        } as SyncLogRecord;
+        } as CalendarEventRecord;
       })
-      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      .sort((a, b) => a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, logPath);
+    handleFirestoreError(error, OperationType.LIST, calPath);
   }
 
-  // Fetch settings
-  const settingId = `setting_${safeIdPrefix(uid)}`;
-  const settingPath = `settings/${settingId}`;
-  let settings: AppSettingRecord | null = null;
+  // Fetch remediation action plans
+  const planPath = 'actionPlans';
+  let actionPlans: ActionPlanRecord[] = [];
   try {
-    const sDoc = await getDoc(doc(db, 'settings', settingId));
-    if (sDoc.exists()) {
-      const data = sDoc.data();
-      settings = {
-        id: sDoc.id,
-        ownerId: data.ownerId,
-        districtName: data.districtName,
-        provinceName: data.provinceName,
-        changwatCode: data.changwatCode,
-        amphurCode: data.amphurCode,
-        healthRegion: data.healthRegion,
-        hdcBaseUrl: data.hdcBaseUrl,
-        fiscalYear: data.fiscalYear,
-        autoSyncEnabled: Boolean(data.autoSyncEnabled),
-        autoSyncHour: Number(data.autoSyncHour ?? 7),
-        telegramEnabled: Boolean(data.telegramEnabled),
-        telegramChatId: data.telegramChatId || '',
-        alertOnBelowTarget: Boolean(data.alertOnBelowTarget),
-        alertWeeklyDigest: Boolean(data.alertWeeklyDigest),
-        customEndpoints: data.customEndpoints || {},
-      };
-    }
+    const q = query(collection(db, planPath), where('ownerId', '>=', ''), limit(150));
+    const snap = await getDocs(q);
+    actionPlans = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: data.ownerId,
+          hospcode: data.hospcode,
+          unitName: data.unitName,
+          kpiCode: data.kpiCode,
+          kpiTitle: data.kpiTitle,
+          currentRate: Number(data.currentRate ?? 0),
+          targetPass: Number(data.targetPass ?? 0),
+          gapCount: Number(data.gapCount ?? 0),
+          direction: data.direction,
+          unitLabel: data.unitLabel || '',
+          title: data.title,
+          ownerName: data.ownerName || '',
+          dueDate: data.dueDate,
+          priority: data.priority,
+          status: data.status,
+          fiscalYear: data.fiscalYear,
+          notes: data.notes || '',
+          linkedEventId: data.linkedEventId || '',
+          completedAt: data.completedAt || '',
+          telegramSentAt: data.telegramSentAt || '',
+          createdAtMs: toTimestampMs(data.createdAt),
+        } as ActionPlanRecord;
+      })
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.unitName.localeCompare(b.unitName));
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, settingPath);
+    handleFirestoreError(error, OperationType.LIST, planPath);
   }
 
-  return { kpis, snapshots, reports, syncLogs, settings };
+  return { kpis, snapshots, reports, syncLogs, settings, calendarEvents, actionPlans };
 }
+
+// Re-export helper so callers can derive linked event category consistently
+export { isServicePlanGroup };
 
 export async function initializeDefaultKpisAndSettings(uid: string): Promise<void> {
   const prefix = safeIdPrefix(uid);
@@ -492,3 +582,338 @@ export async function markReportTelegramSent(reportId: string): Promise<void> {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export async function createCalendarEvent(
+  uid: string,
+  data: Omit<CalendarEventRecord, 'id' | 'ownerId' | 'createdAtMs'>
+): Promise<string> {
+  const docId = `${safeIdPrefix(uid)}_ev_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const path = `calendarEvents/${docId}`;
+  try {
+    await setDoc(doc(db, 'calendarEvents', docId), {
+      ownerId: uid,
+      title: data.title.trim().slice(0, 160),
+      category: data.category,
+      eventDate: data.eventDate,
+      eventTime: (data.eventTime || '').trim().slice(0, 10),
+      location: (data.location || '').trim().slice(0, 160),
+      responsibleUnit: (data.responsibleUnit || '').trim().slice(0, 120),
+      remindDaysBefore: Math.min(30, Math.max(0, Number(data.remindDaysBefore) || 0)),
+      status: data.status,
+      notes: (data.notes || '').trim().slice(0, 500),
+      telegramSentAt: (data.telegramSentAt || '').slice(0, 64),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCalendarEvent(
+  eventId: string,
+  data: Partial<Omit<CalendarEventRecord, 'id' | 'ownerId' | 'createdAtMs'>>
+): Promise<void> {
+  const path = `calendarEvents/${eventId}`;
+  try {
+    const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (data.title !== undefined) payload.title = data.title.trim().slice(0, 160);
+    if (data.category !== undefined) payload.category = data.category;
+    if (data.eventDate !== undefined) payload.eventDate = data.eventDate;
+    if (data.eventTime !== undefined) payload.eventTime = data.eventTime.trim().slice(0, 10);
+    if (data.location !== undefined) payload.location = data.location.trim().slice(0, 160);
+    if (data.responsibleUnit !== undefined) payload.responsibleUnit = data.responsibleUnit.trim().slice(0, 120);
+    if (data.remindDaysBefore !== undefined) {
+      payload.remindDaysBefore = Math.min(30, Math.max(0, Number(data.remindDaysBefore) || 0));
+    }
+    if (data.status !== undefined) payload.status = data.status;
+    if (data.notes !== undefined) payload.notes = data.notes.trim().slice(0, 500);
+    if (data.telegramSentAt !== undefined) payload.telegramSentAt = data.telegramSentAt.slice(0, 64);
+
+    await updateDoc(doc(db, 'calendarEvents', eventId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCalendarEvent(eventId: string): Promise<void> {
+  const path = `calendarEvents/${eventId}`;
+  try {
+    await deleteDoc(doc(db, 'calendarEvents', eventId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createCalendarEventsBatch(
+  uid: string,
+  events: Array<Omit<CalendarEventRecord, 'id' | 'ownerId' | 'createdAtMs'>>
+): Promise<void> {
+  const prefix = safeIdPrefix(uid);
+  const now = Date.now();
+  try {
+    const batch = writeBatch(db);
+    events.slice(0, 10).forEach((data, idx) => {
+      const docId = `${prefix}_ev_${now}_${idx}`;
+      batch.set(doc(db, 'calendarEvents', docId), {
+        ownerId: uid,
+        title: data.title.trim().slice(0, 160),
+        category: data.category,
+        eventDate: data.eventDate,
+        eventTime: (data.eventTime || '').trim().slice(0, 10),
+        location: (data.location || '').trim().slice(0, 160),
+        responsibleUnit: (data.responsibleUnit || '').trim().slice(0, 120),
+        remindDaysBefore: Math.min(30, Math.max(0, Number(data.remindDaysBefore) || 0)),
+        status: data.status,
+        notes: (data.notes || '').trim().slice(0, 500),
+        telegramSentAt: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'calendarEvents');
+  }
+}
+
+export async function createActionPlanWithOptionalEvent(
+  uid: string,
+  data: Omit<ActionPlanRecord, 'id' | 'ownerId' | 'createdAtMs' | 'linkedEventId' | 'completedAt' | 'telegramSentAt'>,
+  options?: { linkToCalendar?: boolean; kpiGroup?: KpiGroup }
+): Promise<{ planId: string; linkedEventId: string }> {
+  const prefix = safeIdPrefix(uid);
+  const now = Date.now();
+  const rand = Math.floor(Math.random() * 1000);
+  const planId = `${prefix}_ap_${now}_${rand}`;
+  const linkedEventId = options?.linkToCalendar ? `${prefix}_ev_ap_${now}_${rand}` : '';
+
+  try {
+    const batch = writeBatch(db);
+    if (linkedEventId) {
+      const cat = options?.kpiGroup && isServicePlanGroup(options.kpiGroup) ? 'service_plan' : 'other';
+      batch.set(doc(db, 'calendarEvents', linkedEventId), {
+        ownerId: uid,
+        title: `[แก้ไข] ${data.unitName}: ${data.title}`.slice(0, 160),
+        category: cat,
+        eventDate: data.dueDate,
+        eventTime: '16:30',
+        location: data.unitName.slice(0, 160),
+        responsibleUnit: (data.ownerName || data.unitName).slice(0, 120),
+        remindDaysBefore: data.priority === 'high' ? 5 : 3,
+        status: data.status === 'done' ? 'completed' : data.status === 'cancelled' ? 'cancelled' : 'upcoming',
+        notes: `เชื่อมจากแผนแก้ไขตัวชี้วัด ${data.kpiTitle} (ปัจจุบัน ${data.currentRate}% / เป้า ${data.targetPass}%)${data.notes ? ` · ${data.notes}` : ''}`.slice(0, 500),
+        telegramSentAt: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(db, 'actionPlans', planId), {
+      ownerId: uid,
+      hospcode: data.hospcode,
+      unitName: data.unitName.trim().slice(0, 120),
+      kpiCode: data.kpiCode,
+      kpiTitle: data.kpiTitle.trim().slice(0, 200),
+      currentRate: Number(data.currentRate) || 0,
+      targetPass: Number(data.targetPass) || 0,
+      gapCount: Math.max(0, Math.round(Number(data.gapCount) || 0)),
+      direction: data.direction || 'higher_better',
+      unitLabel: (data.unitLabel || '%').slice(0, 40),
+      title: data.title.trim().slice(0, 180),
+      ownerName: (data.ownerName || '').trim().slice(0, 120),
+      dueDate: data.dueDate,
+      priority: data.priority,
+      status: data.status,
+      fiscalYear: data.fiscalYear.slice(0, 10),
+      notes: (data.notes || '').trim().slice(0, 500),
+      linkedEventId,
+      completedAt: data.status === 'done' ? new Date().toISOString() : '',
+      telegramSentAt: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return { planId, linkedEventId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `actionPlans/${planId}`);
+  }
+}
+
+export async function createActionPlansBatchWithEvents(
+  uid: string,
+  items: Array<{
+    plan: Omit<ActionPlanRecord, 'id' | 'ownerId' | 'createdAtMs' | 'linkedEventId' | 'completedAt' | 'telegramSentAt'>;
+    kpiGroup?: KpiGroup;
+  }>,
+  linkToCalendar: boolean
+): Promise<number> {
+  const capped = items.slice(0, 10);
+  if (capped.length === 0) return 0;
+
+  const prefix = safeIdPrefix(uid);
+  const now = Date.now();
+  try {
+    const batch = writeBatch(db);
+    capped.forEach(({ plan, kpiGroup }, idx) => {
+      const planId = `${prefix}_ap_${now}_${idx}`;
+      const linkedEventId = linkToCalendar ? `${prefix}_ev_ap_${now}_${idx}` : '';
+
+      if (linkedEventId) {
+        const cat = kpiGroup && isServicePlanGroup(kpiGroup) ? 'service_plan' : 'other';
+        batch.set(doc(db, 'calendarEvents', linkedEventId), {
+          ownerId: uid,
+          title: `[แก้ไข] ${plan.unitName}: ${plan.title}`.slice(0, 160),
+          category: cat,
+          eventDate: plan.dueDate,
+          eventTime: '16:30',
+          location: plan.unitName.slice(0, 160),
+          responsibleUnit: (plan.ownerName || plan.unitName).slice(0, 120),
+          remindDaysBefore: plan.priority === 'high' ? 5 : 3,
+          status: 'upcoming',
+          notes: `เชื่อมจากแผนแก้ไขตัวชี้วัด ${plan.kpiTitle} (ปัจจุบัน ${plan.currentRate}% / เป้า ${plan.targetPass}%)${plan.notes ? ` · ${plan.notes}` : ''}`.slice(0, 500),
+          telegramSentAt: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      batch.set(doc(db, 'actionPlans', planId), {
+        ownerId: uid,
+        hospcode: plan.hospcode,
+        unitName: plan.unitName.trim().slice(0, 120),
+        kpiCode: plan.kpiCode,
+        kpiTitle: plan.kpiTitle.trim().slice(0, 200),
+        currentRate: Number(plan.currentRate) || 0,
+        targetPass: Number(plan.targetPass) || 0,
+        gapCount: Math.max(0, Math.round(Number(plan.gapCount) || 0)),
+        direction: plan.direction || 'higher_better',
+        unitLabel: (plan.unitLabel || '%').slice(0, 40),
+        title: plan.title.trim().slice(0, 180),
+        ownerName: (plan.ownerName || '').trim().slice(0, 120),
+        dueDate: plan.dueDate,
+        priority: plan.priority,
+        status: plan.status,
+        fiscalYear: plan.fiscalYear.slice(0, 10),
+        notes: (plan.notes || '').trim().slice(0, 500),
+        linkedEventId,
+        completedAt: '',
+        telegramSentAt: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await batch.commit();
+    return capped.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'actionPlans');
+    return 0;
+  }
+}
+
+export async function updateActionPlanWithCalendarSync(
+  uid: string,
+  plan: ActionPlanRecord,
+  patch: Partial<
+    Pick<ActionPlanRecord, 'title' | 'ownerName' | 'dueDate' | 'priority' | 'status' | 'notes' | 'telegramSentAt'>
+  >,
+  options?: { ensureCalendarLink?: boolean; kpiGroup?: KpiGroup }
+): Promise<void> {
+  const path = `actionPlans/${plan.id}`;
+  try {
+    const batch = writeBatch(db);
+    const nextTitle = patch.title !== undefined ? patch.title.trim().slice(0, 180) : plan.title;
+    const nextOwner = patch.ownerName !== undefined ? patch.ownerName.trim().slice(0, 120) : (plan.ownerName || '');
+    const nextDue = patch.dueDate !== undefined ? patch.dueDate : plan.dueDate;
+    const nextPriority = patch.priority !== undefined ? patch.priority : plan.priority;
+    const nextStatus = patch.status !== undefined ? patch.status : plan.status;
+    const nextNotes = patch.notes !== undefined ? patch.notes.trim().slice(0, 500) : (plan.notes || '');
+
+    let linkedEventId = plan.linkedEventId || '';
+    const calStatus =
+      nextStatus === 'done' ? 'completed' : nextStatus === 'cancelled' ? 'cancelled' : 'upcoming';
+
+    if (linkedEventId) {
+      const evRef = doc(db, 'calendarEvents', linkedEventId);
+      const evSnap = await getDoc(evRef);
+      if (evSnap.exists()) {
+        batch.update(evRef, {
+          title: `[แก้ไข] ${plan.unitName}: ${nextTitle}`.slice(0, 160),
+          eventDate: nextDue,
+          responsibleUnit: (nextOwner || plan.unitName).slice(0, 120),
+          remindDaysBefore: nextPriority === 'high' ? 5 : 3,
+          status: calStatus,
+          notes: `เชื่อมจากแผนแก้ไขตัวชี้วัด ${plan.kpiTitle} (ปัจจุบัน ${plan.currentRate}% / เป้า ${plan.targetPass}%)${nextNotes ? ` · ${nextNotes}` : ''}`.slice(0, 500),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        linkedEventId = '';
+      }
+    }
+
+    if (!linkedEventId && options?.ensureCalendarLink) {
+      linkedEventId = `${safeIdPrefix(uid)}_ev_ap_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const cat = options.kpiGroup && isServicePlanGroup(options.kpiGroup) ? 'service_plan' : 'other';
+      batch.set(doc(db, 'calendarEvents', linkedEventId), {
+        ownerId: uid,
+        title: `[แก้ไข] ${plan.unitName}: ${nextTitle}`.slice(0, 160),
+        category: cat,
+        eventDate: nextDue,
+        eventTime: '16:30',
+        location: plan.unitName.slice(0, 160),
+        responsibleUnit: (nextOwner || plan.unitName).slice(0, 120),
+        remindDaysBefore: nextPriority === 'high' ? 5 : 3,
+        status: calStatus,
+        notes: `เชื่อมจากแผนแก้ไขตัวชี้วัด ${plan.kpiTitle} (ปัจจุบัน ${plan.currentRate}% / เป้า ${plan.targetPass}%)${nextNotes ? ` · ${nextNotes}` : ''}`.slice(0, 500),
+        telegramSentAt: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      title: nextTitle,
+      ownerName: nextOwner,
+      dueDate: nextDue,
+      priority: nextPriority,
+      status: nextStatus,
+      notes: nextNotes,
+      linkedEventId,
+      completedAt:
+        nextStatus === 'done'
+          ? plan.completedAt || new Date().toISOString()
+          : '',
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.telegramSentAt !== undefined) {
+      updatePayload.telegramSentAt = patch.telegramSentAt.slice(0, 64);
+    }
+
+    batch.update(doc(db, 'actionPlans', plan.id), updatePayload);
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteActionPlanWithLinkedEvent(plan: ActionPlanRecord): Promise<void> {
+  const path = `actionPlans/${plan.id}`;
+  try {
+    const batch = writeBatch(db);
+    if (plan.linkedEventId) {
+      const evRef = doc(db, 'calendarEvents', plan.linkedEventId);
+      const evSnap = await getDoc(evRef);
+      if (evSnap.exists()) {
+        batch.delete(evRef);
+      }
+    }
+    batch.delete(doc(db, 'actionPlans', plan.id));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

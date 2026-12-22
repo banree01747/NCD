@@ -41,6 +41,7 @@ import {
 
 interface Props {
   uid: string;
+  canEdit?: boolean;
   kpis: KpiTargetRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   settings: AppSettingRecord | null;
@@ -71,6 +72,7 @@ const STATUS_TEXT_COLOR: Record<KpiStatus, string> = {
 
 export const ServicePlanView: React.FC<Props> = ({
   uid,
+  canEdit = true,
   kpis,
   latestSnapshot,
   settings,
@@ -427,19 +429,21 @@ export const ServicePlanView: React.FC<Props> = ({
               แสดงทั้ง 4 สาขา
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => void handleSyncServicePlan()}
-            disabled={syncing}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            {syncing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
-            )}
-            {syncing ? 'กำลังดึงตาราง HDC จริง...' : 'ซิงค์ Service Plan จาก HDC จริง'}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => void handleSyncServicePlan()}
+              disabled={syncing}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#0F766E] text-white text-xs font-medium rounded-lg hover:bg-[#0D5E58] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {syncing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              {syncing ? 'กำลังดึงตาราง HDC จริง...' : 'ซิงค์ Service Plan จาก HDC จริง'}
+            </button>
+          )}
         </div>
       </div>
 

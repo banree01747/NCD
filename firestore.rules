@@ -189,6 +189,69 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCalendarEvent(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'category', 'eventDate',
+          'remindDaysBefore', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'category', 'eventDate', 'eventTime',
+          'location', 'responsibleUnit', 'remindDaysBefore', 'status',
+          'notes', 'telegramSentAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.category is string && data.category in ['meeting', 'report_deadline', 'service_plan', 'other']
+        && data.eventDate is string && data.eventDate.size() == 10 && data.eventDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('eventTime' in data) || (data.eventTime is string && data.eventTime.size() <= 10))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 160))
+        && (!('responsibleUnit' in data) || (data.responsibleUnit is string && data.responsibleUnit.size() <= 120))
+        && data.remindDaysBefore is number && data.remindDaysBefore >= 0 && data.remindDaysBefore <= 30
+        && data.status is string && data.status in ['upcoming', 'completed', 'cancelled']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('telegramSentAt' in data) || (data.telegramSentAt is string && data.telegramSentAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActionPlan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'hospcode', 'unitName', 'kpiCode', 'kpiTitle',
+          'currentRate', 'targetPass', 'gapCount', 'title',
+          'dueDate', 'priority', 'status', 'fiscalYear',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'hospcode', 'unitName', 'kpiCode', 'kpiTitle',
+          'currentRate', 'targetPass', 'gapCount', 'direction', 'unitLabel',
+          'title', 'ownerName', 'dueDate', 'priority', 'status',
+          'fiscalYear', 'notes', 'linkedEventId', 'completedAt',
+          'telegramSentAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.hospcode is string && data.hospcode.size() >= 1 && data.hospcode.size() <= 16 && data.hospcode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 120
+        && data.kpiCode is string && data.kpiCode.size() >= 1 && data.kpiCode.size() <= 64 && data.kpiCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.kpiTitle is string && data.kpiTitle.size() >= 1 && data.kpiTitle.size() <= 200
+        && data.currentRate is number && data.currentRate >= 0 && data.currentRate <= 100000
+        && data.targetPass is number && data.targetPass >= 0 && data.targetPass <= 10000
+        && data.gapCount is number && data.gapCount >= 0 && data.gapCount <= 1000000
+        && (!('direction' in data) || (data.direction is string && data.direction in ['higher_better', 'lower_better']))
+        && (!('unitLabel' in data) || (data.unitLabel is string && data.unitLabel.size() <= 40))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120))
+        && data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.priority is string && data.priority in ['high', 'medium', 'low']
+        && data.status is string && data.status in ['open', 'in_progress', 'done', 'cancelled']
+        && data.fiscalYear is string && data.fiscalYear.size() >= 4 && data.fiscalYear.size() <= 10
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('linkedEventId' in data) || (data.linkedEventId is string && data.linkedEventId.size() <= 128))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && (!('telegramSentAt' in data) || (data.telegramSentAt is string && data.telegramSentAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 1. Private User Profiles (PII Isolated)
     match /users/{userId} {
       allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
@@ -210,18 +273,19 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 2. Customizable KPI Targets
+    // 2. Customizable KPI Targets (Admin Write, Verified Team Read-Only)
     match /kpiTargets/{kpiId} {
-      allow get: if isValidId(kpiId) && isOwnerResource();
-      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(kpiId) && isVerified();
+      allow list: if isVerified() && resource.data.ownerId is string;
       allow create: if isValidId(kpiId)
+        && isAdmin()
         && isOwnerIncoming(incoming())
         && isValidKpiTarget(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidKpiTarget(incoming())
         && isValidId(kpiId)
-        && isOwnerResource()
+        && isAdmin()
         && incoming().ownerId == existing().ownerId
         && incoming().code == existing().code
         && incoming().createdAt == existing().createdAt
@@ -230,35 +294,37 @@ service cloud.firestore {
           'titleTh', 'shortLabel', 'hdcTable', 'unit', 'direction',
           'targetPass', 'targetWarn', 'descriptionTh', 'displayOrder', 'updatedAt'
         ]);
-      allow delete: if isValidId(kpiId) && isOwnerResource();
+      allow delete: if isValidId(kpiId) && isAdmin();
     }
 
-    // 3. District & Unit Snapshots
+    // 3. District & Unit Snapshots (Admin Write, Verified Team Read-Only)
     match /snapshots/{snapshotId} {
-      allow get: if isValidId(snapshotId) && isOwnerResource();
-      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(snapshotId) && isVerified();
+      allow list: if isVerified() && resource.data.ownerId is string;
       allow create: if isValidId(snapshotId)
+        && isAdmin()
         && isOwnerIncoming(incoming())
         && isValidSnapshot(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidSnapshot(incoming())
         && isValidId(snapshotId)
-        && isOwnerResource()
+        && isAdmin()
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'periodLabel', 'sourceLabel', 'districtMetrics', 'unitSummaries', 'note', 'updatedAt'
         ]);
-      allow delete: if isValidId(snapshotId) && isOwnerResource();
+      allow delete: if isValidId(snapshotId) && isAdmin();
     }
 
-    // 4. Weekly Trend & AI Analysis Reports
+    // 4. Weekly Trend & AI Analysis Reports (Admin Write, Verified Team Read-Only)
     match /weeklyReports/{reportId} {
-      allow get: if isValidId(reportId) && isOwnerResource();
-      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(reportId) && isVerified();
+      allow list: if isVerified() && resource.data.ownerId is string;
       allow create: if isValidId(reportId)
+        && isAdmin()
         && isOwnerIncoming(incoming())
         && isValidWeeklyReport(incoming())
         && exists(/databases/$(database)/documents/snapshots/$(incoming().snapshotId))
@@ -266,7 +332,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidWeeklyReport(incoming())
         && isValidId(reportId)
-        && isOwnerResource()
+        && isAdmin()
         && incoming().ownerId == existing().ownerId
         && incoming().snapshotId == existing().snapshotId
         && incoming().createdAt == existing().createdAt
@@ -275,14 +341,15 @@ service cloud.firestore {
           'telegramSent', 'telegramSentAt', 'headlineTh', 'summaryTh',
           'strengths', 'urgentUnits', 'actionPlan', 'wowHighlights', 'updatedAt'
         ]);
-      allow delete: if isValidId(reportId) && isOwnerResource();
+      allow delete: if isValidId(reportId) && isAdmin();
     }
 
-    // 5. HDC Sync & Import Audit Logs (Append-only)
+    // 5. HDC Sync & Import Audit Logs (Admin/Owner Only, Append-only)
     match /syncLogs/{logId} {
       allow get: if isValidId(logId) && isOwnerResource();
       allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isValidId(logId)
+        && isAdmin()
         && isOwnerIncoming(incoming())
         && isValidSyncLog(incoming())
         && incoming().createdAt == request.time;
@@ -290,18 +357,19 @@ service cloud.firestore {
       allow delete: if isValidId(logId) && isAdmin();
     }
 
-    // 6. District Operational & Alert Settings (No Secrets)
+    // 6. District Operational & Alert Settings (Admin/Owner Only)
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && isOwnerResource();
       allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isValidId(settingId)
+        && isAdmin()
         && isOwnerIncoming(incoming())
         && isValidAppSetting(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidAppSetting(incoming())
         && isValidId(settingId)
-        && isOwnerResource()
+        && isAdmin()
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -312,6 +380,56 @@ service cloud.firestore {
           'alertOnBelowTarget', 'alertWeeklyDigest', 'customEndpoints', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // 7. Monthly Meeting Schedule & Report Deadlines (Admin Write, Verified Team Read-Only)
+    match /calendarEvents/{eventId} {
+      allow get: if isValidId(eventId) && isVerified();
+      allow list: if isVerified() && resource.data.ownerId is string;
+      allow create: if isValidId(eventId)
+        && isAdmin()
+        && isOwnerIncoming(incoming())
+        && isValidCalendarEvent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidCalendarEvent(incoming())
+        && isValidId(eventId)
+        && isAdmin()
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'eventDate', 'eventTime', 'location',
+          'responsibleUnit', 'remindDaysBefore', 'status', 'notes',
+          'telegramSentAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // 8. Unit Remediation Action Plans (Admin Write, Verified Team Read-Only)
+    match /actionPlans/{planId} {
+      allow get: if isValidId(planId) && isVerified();
+      allow list: if isVerified() && resource.data.ownerId is string;
+      allow create: if isValidId(planId)
+        && isAdmin()
+        && isOwnerIncoming(incoming())
+        && isValidActionPlan(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidActionPlan(incoming())
+        && isValidId(planId)
+        && isAdmin()
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'hospcode', 'unitName', 'kpiCode', 'kpiTitle',
+          'currentRate', 'targetPass', 'gapCount', 'direction', 'unitLabel',
+          'title', 'ownerName', 'dueDate', 'priority', 'status',
+          'fiscalYear', 'notes', 'linkedEventId', 'completedAt',
+          'telegramSentAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(planId) && isAdmin();
     }
   }
 }

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Printer } from 'lucide-react';
+import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import {
   computeDistrictMetricsFromUnits,
   computeKpiGapInfo,
@@ -122,6 +123,21 @@ export const ReportPrintView: React.FC<Props> = ({
     window.print();
   };
 
+  const escapeCsvCell = (value: string | number): string => {
+    const str = String(value);
+    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replaceAll('"', '""')}"`;
+    }
+    return str;
+  };
+
+  const getScopeSuffix = () =>
+    scopeMode === 'district'
+      ? 'AllUnits'
+      : scopeMode === 'tambon'
+      ? `Tambon_${selectedTambon}`
+      : `Unit_${selectedHospcode}`;
+
   const handleExportCsv = () => {
     if (!latestSnapshot) return;
     const exportUnits =
@@ -131,24 +147,122 @@ export const ReportPrintView: React.FC<Props> = ({
     const header = ['hospcode', 'unit_name', 'tambon', ...kpis.map((k) => k.code)];
     const rows = exportUnits.map((u) => [
       u.hospcode,
-      `"${u.name}"`,
+      u.name,
       u.tambon,
       ...kpis.map((k) => u.metrics[k.code]?.rate?.toFixed(2) ?? ''),
     ]);
-    const csv = [header, ...rows].map((r) => r.join(',')).join('\n');
+    const csv = [header, ...rows]
+      .map((r) => r.map((cell) => escapeCsvCell(cell)).join(','))
+      .join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const scopeSuffix =
-      scopeMode === 'district'
-        ? 'AllUnits'
-        : scopeMode === 'tambon'
-        ? `Tambon_${selectedTambon}`
-        : `Unit_${selectedHospcode}`;
-    a.download = `NCDs_DonPhut_${scopeSuffix}_${latestSnapshot.snapshotDate}.csv`;
+    a.download = `NCDs_DonPhut_${getScopeSuffix()}_${latestSnapshot.snapshotDate}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportXlsx = () => {
+    if (!latestSnapshot) return;
+
+    const buildKpiRows = (list: KpiTargetRecord[]) =>
+      list.map((kpi) => {
+        const cur = scopedMetrics[kpi.code];
+        const dist = latestSnapshot.districtMetrics[kpi.code];
+        const prev = prevScopedMetrics?.[kpi.code];
+        const delta = cur && prev ? Number((cur.rate - prev.rate).toFixed(2)) : null;
+        const gap = computeKpiGapInfo(cur, kpi);
+        const status = gap?.status ?? null;
+        const row: Record<string, string | number> = {
+          'รหัสตัวชี้วัด': kpi.code,
+          'ตัวชี้วัด': kpi.titleTh,
+          'กลุ่ม/สาขา': KPI_GROUP_META[kpi.group].shortLabel,
+          'ตาราง HDC': kpi.hdcTable,
+          'เป้าหมาย (คน)': cur && cur.targetPop > 0 ? cur.targetPop : '',
+          'ผลงาน (คน)': cur && cur.targetPop > 0 ? cur.resultCount : '',
+          'อัตรา/ค่า': cur ? Number(cur.rate.toFixed(2)) : '',
+          'หน่วย': kpi.unit,
+        };
+        if (scopeMode !== 'district') {
+          row['เฉลี่ยอำเภอ'] = dist ? Number(dist.rate.toFixed(2)) : '';
+        }
+        row['เกณฑ์ผ่าน'] = `${kpi.direction === 'higher_better' ? '≥' : '≤'} ${kpi.targetPass}`;
+        row['ต้องทำเพิ่ม'] = gap ? gap.label : '';
+        row['เปลี่ยนแปลง (WoW)'] = delta !== null ? delta : '';
+        row['สถานะ'] = status ? getStatusLabel(status) : 'ไม่มีข้อมูล';
+        return row;
+      });
+
+    const wb = XLSX.utils.book_new();
+
+    const coreRows = buildKpiRows(coreKpis);
+    const wsCore = XLSX.utils.json_to_sheet(coreRows);
+    wsCore['!cols'] = [
+      { wch: 18 },
+      { wch: 46 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 8 },
+      ...(scopeMode !== 'district' ? [{ wch: 13 }] : []),
+      { wch: 12 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 14 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsCore, 'สรุปตัวชี้วัดหลัก');
+
+    if (servicePlanKpis.length > 0) {
+      const spRows = buildKpiRows(servicePlanKpis);
+      const wsSp = XLSX.utils.json_to_sheet(spRows);
+      wsSp['!cols'] = wsCore['!cols'];
+      XLSX.utils.book_append_sheet(wb, wsSp, 'Service Plan');
+    }
+
+    const exportUnits =
+      scopeMode === 'unit'
+        ? latestSnapshot.unitSummaries.filter((u) => u.hospcode === selectedHospcode)
+        : scopedUnits;
+    const unitMatrixRows = exportUnits.map((u) => {
+      const row: Record<string, string | number> = {
+        'รหัสหน่วยบริการ': u.hospcode,
+        'ชื่อหน่วยบริการ': u.name,
+        'ตำบล': u.tambon,
+      };
+      for (const k of kpis) {
+        const m = u.metrics[k.code];
+        row[`${k.shortLabel} (${k.unit})`] = m ? Number(m.rate.toFixed(2)) : '';
+      }
+      return row;
+    });
+    const wsUnits = XLSX.utils.json_to_sheet(unitMatrixRows);
+    wsUnits['!cols'] = [
+      { wch: 16 },
+      { wch: 30 },
+      { wch: 14 },
+      ...kpis.map(() => ({ wch: 16 })),
+    ];
+    XLSX.utils.book_append_sheet(wb, wsUnits, 'รายหน่วยบริการ');
+
+    if (latestReport) {
+      const summaryRows: Array<{ หัวข้อ: string; รายละเอียด: string }> = [
+        { หัวข้อ: 'รอบข้อมูล', รายละเอียด: `${latestSnapshot.periodLabel} (ณ ${formatThaiDate(latestSnapshot.snapshotDate)})` },
+        { หัวข้อ: 'แหล่งข้อมูล', รายละเอียด: latestSnapshot.sourceLabel },
+        { หัวข้อ: 'หัวข้อสรุป', รายละเอียด: latestReport.headlineTh || '' },
+        { หัวข้อ: 'บทสรุปผู้บริหาร', รายละเอียด: latestReport.summaryTh },
+        { หัวข้อ: 'จุดแข็ง/ผ่านเกณฑ์', รายละเอียด: latestReport.strengths.join(' | ') },
+        { หัวข้อ: 'ประเด็น/หน่วยเร่งติดตาม', รายละเอียด: latestReport.urgentUnits.join(' | ') },
+        { หัวข้อ: 'ข้อเสนอแนะเชิงปฏิบัติ', รายละเอียด: latestReport.actionPlan.join(' | ') },
+      ];
+      const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+      wsSummary['!cols'] = [{ wch: 24 }, { wch: 90 }];
+      XLSX.utils.book_append_sheet(wb, wsSummary, 'บทสรุปผู้บริหาร');
+    }
+
+    XLSX.writeFile(wb, `NCDs_DonPhut_${getScopeSuffix()}_${latestSnapshot.snapshotDate}.xlsx`);
   };
 
   if (!latestSnapshot) {
@@ -233,6 +347,13 @@ export const ReportPrintView: React.FC<Props> = ({
           >
             <Download className="w-3.5 h-3.5" />
             ส่งออก CSV
+          </button>
+          <button
+            onClick={handleExportXlsx}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#0F766E] bg-white text-[#0F766E] text-xs font-medium rounded-lg hover:bg-[#F0FDFA] whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            ส่งออก Excel (.xlsx)
           </button>
           <button
             onClick={handlePrintPdf}

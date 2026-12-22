@@ -746,3 +746,361 @@ export function buildStarterBaselineSnapshots(): Array<{
     };
   });
 }
+
+export type CalendarEventCategory = 'meeting' | 'report_deadline' | 'service_plan' | 'other';
+export type CalendarEventStatus = 'upcoming' | 'completed' | 'cancelled';
+
+export interface CalendarEventRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  category: CalendarEventCategory;
+  eventDate: string; // YYYY-MM-DD
+  eventTime?: string;
+  location?: string;
+  responsibleUnit?: string;
+  remindDaysBefore: number;
+  status: CalendarEventStatus;
+  notes?: string;
+  telegramSentAt?: string;
+  createdAtMs?: number;
+}
+
+export const CALENDAR_CATEGORY_META: Record<
+  CalendarEventCategory,
+  { label: string; shortLabel: string; colorHex: string; textClass: string }
+> = {
+  meeting: {
+    label: 'การประชุม คปสอ.',
+    shortLabel: 'ประชุม',
+    colorHex: '#0F766E',
+    textClass: 'text-[#0F766E]',
+  },
+  report_deadline: {
+    label: 'กำหนดส่งรายงาน / HDC',
+    shortLabel: 'ส่งรายงาน',
+    colorHex: '#B91C1C',
+    textClass: 'text-[#B91C1C]',
+  },
+  service_plan: {
+    label: 'ติดตาม Service Plan',
+    shortLabel: 'Service Plan',
+    colorHex: '#0284C7',
+    textClass: 'text-[#0284C7]',
+  },
+  other: {
+    label: 'กิจกรรม / อื่นๆ',
+    shortLabel: 'อื่นๆ',
+    colorHex: '#475569',
+    textClass: 'text-slate-600',
+  },
+};
+
+export function getLocalTodayIso(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getDaysUntilEvent(eventDate: string, todayIso = getLocalTodayIso()): number {
+  const target = new Date(`${eventDate}T00:00:00`);
+  const today = new Date(`${todayIso}T00:00:00`);
+  if (Number.isNaN(target.getTime()) || Number.isNaN(today.getTime())) return 999;
+  return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+export function isEventDueSoon(event: CalendarEventRecord, todayIso = getLocalTodayIso()): boolean {
+  if (event.status !== 'upcoming') return false;
+  const days = getDaysUntilEvent(event.eventDate, todayIso);
+  return days <= event.remindDaysBefore && days >= -7;
+}
+
+export function formatCountdownTh(eventDate: string, todayIso = getLocalTodayIso()): string {
+  const days = getDaysUntilEvent(eventDate, todayIso);
+  if (days === 0) return 'วันนี้';
+  if (days === 1) return 'พรุ่งนี้';
+  if (days > 1) return `อีก ${days} วัน`;
+  return `เลยกำหนด ${Math.abs(days)} วัน`;
+}
+
+export function buildMonthlyStandardEvents(
+  year: number,
+  monthZeroIdx: number
+): Array<Omit<CalendarEventRecord, 'id' | 'ownerId' | 'createdAtMs'>> {
+  const fmt = (day: number) => {
+    const maxDay = new Date(year, monthZeroIdx + 1, 0).getDate();
+    const clamped = Math.min(maxDay, Math.max(1, day));
+    return `${year}-${String(monthZeroIdx + 1).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+  };
+  return [
+    {
+      title: 'กำหนดส่งแฟ้มข้อมูล 43 แฟ้มขึ้นระบบ HDC',
+      category: 'report_deadline',
+      eventDate: fmt(5),
+      eventTime: '16:30',
+      location: 'ระบบ HDC จังหวัดสระบุรี',
+      responsibleUnit: 'ทุกหน่วยบริการ (7 แห่ง)',
+      remindDaysBefore: 3,
+      status: 'upcoming',
+      notes: 'ตรวจสอบความครบถ้วนของข้อมูล DM/HT และแฟ้ม Chronic ก่อนปิดรอบ',
+    },
+    {
+      title: 'ทบทวนตัวชี้วัด Service Plan 4 สาขา (NCD/CKD/CVD/มะเร็ง)',
+      category: 'service_plan',
+      eventDate: fmt(15),
+      eventTime: '13:30',
+      location: 'ห้องประชุม รพ.ดอนพุด',
+      responsibleUnit: 'ทีม NCD Clinic Plus & รพ.สต.',
+      remindDaysBefore: 3,
+      status: 'upcoming',
+      notes: 'เตรียมตัวเลขตรวจเท้า DM, CKD Stage 3-4 และ FIT Test ลำไส้ใหญ่',
+    },
+    {
+      title: 'สรุปรายงานตัวชี้วัด NCDs ประจำเดือน (PDF / Excel)',
+      category: 'report_deadline',
+      eventDate: fmt(20),
+      eventTime: '16:00',
+      location: 'ระบบ Dashboard คปสอ. ดอนพุด',
+      responsibleUnit: 'ผู้รับผิดชอบงาน NCDs อำเภอ',
+      remindDaysBefore: 3,
+      status: 'upcoming',
+      notes: 'ซิงค์ HDC Open Data ล่าสุดและจัดทำไฟล์สรุปนำเสนอที่ประชุม',
+    },
+    {
+      title: 'ประชุม คปสอ. ดอนพุด ประจำเดือน',
+      category: 'meeting',
+      eventDate: fmt(25),
+      eventTime: '09:00',
+      location: 'ห้องประชุมใหญ่ รพ.ดอนพุด',
+      responsibleUnit: 'คณะกรรมการ คปสอ. ดอนพุด',
+      remindDaysBefore: 5,
+      status: 'upcoming',
+      notes: 'วาระติดตามผลงาน NCDs 7 หน่วยบริการ และแผนเร่งรัดตัวชี้วัดต่ำกว่าเกณฑ์',
+    },
+  ];
+}
+
+export function buildCalendarReminderTelegramMessage(
+  events: CalendarEventRecord[],
+  districtName = 'คปสอ. ดอนพุด'
+): string {
+  const todayIso = getLocalTodayIso();
+  const lines = events.map((ev) => {
+    const countdown = formatCountdownTh(ev.eventDate, todayIso);
+    const meta = CALENDAR_CATEGORY_META[ev.category];
+    const timePart = ev.eventTime ? ` เวลา ${ev.eventTime} น.` : '';
+    const locPart = ev.location ? ` · ${ev.location}` : '';
+    return `• [${meta.shortLabel}] ${ev.title}\n  วันที่ ${formatThaiDate(ev.eventDate)}${timePart} (${countdown})${locPart}`;
+  });
+
+  return [
+    `📅 แจ้งเตือนกำหนดการล่วงหน้า — ${districtName}`,
+    `พบกำหนดการสำคัญที่ต้องเตรียมตัว ${events.length} รายการ:`,
+    ...lines,
+  ].join('\n');
+}
+
+// ---------- Remediation Action Plans ----------
+
+export type ActionPlanPriority = 'high' | 'medium' | 'low';
+export type ActionPlanStatus = 'open' | 'in_progress' | 'done' | 'cancelled';
+
+export interface ActionPlanRecord {
+  id: string;
+  ownerId: string;
+  hospcode: string;
+  unitName: string;
+  kpiCode: string;
+  kpiTitle: string;
+  currentRate: number;
+  targetPass: number;
+  gapCount: number;
+  direction?: KpiDirection;
+  unitLabel?: string;
+  title: string;
+  ownerName?: string;
+  dueDate: string; // YYYY-MM-DD
+  priority: ActionPlanPriority;
+  status: ActionPlanStatus;
+  fiscalYear: string;
+  notes?: string;
+  linkedEventId?: string;
+  completedAt?: string;
+  telegramSentAt?: string;
+  createdAtMs?: number;
+}
+
+export const ACTION_PLAN_STATUS_META: Record<
+  ActionPlanStatus,
+  { label: string; textClass: string; bgClass: string; borderClass: string }
+> = {
+  open: {
+    label: 'รอดำเนินการ',
+    textClass: 'text-[#B91C1C]',
+    bgClass: 'bg-[#FEF2F2]',
+    borderClass: 'border-[#FECACA]',
+  },
+  in_progress: {
+    label: 'กำลังดำเนินการ',
+    textClass: 'text-[#B45309]',
+    bgClass: 'bg-[#FFFBEB]',
+    borderClass: 'border-[#FDE68A]',
+  },
+  done: {
+    label: 'เสร็จสิ้น',
+    textClass: 'text-[#15803D]',
+    bgClass: 'bg-[#F0FDF4]',
+    borderClass: 'border-[#BBF7D0]',
+  },
+  cancelled: {
+    label: 'ยกเลิก',
+    textClass: 'text-slate-600',
+    bgClass: 'bg-slate-50',
+    borderClass: 'border-slate-200',
+  },
+};
+
+export const ACTION_PLAN_PRIORITY_META: Record<
+  ActionPlanPriority,
+  { label: string; textClass: string; bgClass: string; borderClass: string }
+> = {
+  high: {
+    label: 'เร่งด่วนมาก',
+    textClass: 'text-[#B91C1C]',
+    bgClass: 'bg-[#FEF2F2]',
+    borderClass: 'border-[#FECACA]',
+  },
+  medium: {
+    label: 'ปานกลาง',
+    textClass: 'text-[#B45309]',
+    bgClass: 'bg-[#FFFBEB]',
+    borderClass: 'border-[#FDE68A]',
+  },
+  low: {
+    label: 'ติดตามปกติ',
+    textClass: 'text-slate-700',
+    bgClass: 'bg-slate-50',
+    borderClass: 'border-slate-200',
+  },
+};
+
+export interface BelowTargetCandidate {
+  key: string; // `${hospcode}__${kpiCode}`
+  hospcode: string;
+  unitName: string;
+  shortUnitName: string;
+  kpiCode: string;
+  kpiTitle: string;
+  kpiShortLabel: string;
+  kpiGroup: KpiGroup;
+  direction: KpiDirection;
+  unitLabel: string;
+  currentRate: number;
+  targetPass: number;
+  gapRate: number;
+  gapCount: number;
+  status: 'below' | 'warn';
+  suggestedPriority: ActionPlanPriority;
+  suggestedTitle: string;
+  fiscalYear: string;
+  alreadyTracked: boolean;
+}
+
+export function extractBelowTargetCandidates(
+  kpis: KpiTargetRecord[],
+  snapshot: NcdSnapshotRecord | null,
+  existingPlans: ActionPlanRecord[],
+  includeWarn = false
+): BelowTargetCandidate[] {
+  if (!snapshot) return [];
+
+  const activeKeys = new Set(
+    existingPlans
+      .filter((p) => p.status === 'open' || p.status === 'in_progress')
+      .map((p) => `${p.hospcode}__${p.kpiCode}`)
+  );
+
+  const out: BelowTargetCandidate[] = [];
+  for (const unit of snapshot.unitSummaries) {
+    const unitMeta = DON_PHUT_UNITS.find((u) => u.hospcode === unit.hospcode);
+    for (const kpi of kpis) {
+      const metric = unit.metrics[kpi.code];
+      if (!metric) continue;
+      const st = evaluateKpiStatus(metric.rate, kpi.targetPass, kpi.targetWarn, kpi.direction);
+      if (st === 'pass') continue;
+      if (st === 'warn' && !includeWarn) continue;
+
+      const gapInfo = computeKpiGapInfo(metric, kpi);
+      const gapRate =
+        kpi.direction === 'higher_better'
+          ? Math.max(0, Number((kpi.targetPass - metric.rate).toFixed(2)))
+          : Math.max(0, Number((metric.rate - kpi.targetPass).toFixed(2)));
+      const gapCount = Math.max(0, Math.round(gapInfo?.neededCount ?? 0));
+
+      const suggestedPriority: ActionPlanPriority =
+        st === 'below' && (gapRate >= 12 || gapCount >= 40)
+          ? 'high'
+          : st === 'below'
+            ? 'medium'
+            : 'low';
+
+      const actionVerb =
+        kpi.direction === 'higher_better'
+          ? gapCount > 0
+            ? `เร่งติดตาม/คัดกรองเพิ่ม ${gapCount.toLocaleString('th-TH')} ราย`
+            : `เร่งยกระดับผลงานให้ถึงเกณฑ์ ${kpi.targetPass}${kpi.unit}`
+          : `ทบทวนและควบคุมให้อยู่ไม่เกิน ${kpi.targetPass}${kpi.unit}`;
+
+      out.push({
+        key: `${unit.hospcode}__${kpi.code}`,
+        hospcode: unit.hospcode,
+        unitName: unit.name,
+        shortUnitName: unitMeta?.shortName || unit.name,
+        kpiCode: kpi.code,
+        kpiTitle: kpi.titleTh,
+        kpiShortLabel: kpi.shortLabel,
+        kpiGroup: kpi.group,
+        direction: kpi.direction,
+        unitLabel: kpi.unit,
+        currentRate: Number(metric.rate.toFixed(2)),
+        targetPass: kpi.targetPass,
+        gapRate,
+        gapCount,
+        status: st,
+        suggestedPriority,
+        suggestedTitle: `${actionVerb} — ${kpi.shortLabel}`.slice(0, 180),
+        fiscalYear: snapshot.fiscalYear,
+        alreadyTracked: activeKeys.has(`${unit.hospcode}__${kpi.code}`),
+      });
+    }
+  }
+
+  return out.sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'below' ? -1 : 1;
+    if (b.gapRate !== a.gapRate) return b.gapRate - a.gapRate;
+    return b.gapCount - a.gapCount;
+  });
+}
+
+export function buildActionPlanTelegramMessage(
+  plans: ActionPlanRecord[],
+  districtName = 'คปสอ. ดอนพุด'
+): string {
+  const todayIso = getLocalTodayIso();
+  const lines = plans.slice(0, 15).map((p) => {
+    const pr = ACTION_PLAN_PRIORITY_META[p.priority].label;
+    const st = ACTION_PLAN_STATUS_META[p.status].label;
+    const countdown = formatCountdownTh(p.dueDate, todayIso);
+    const gapPart = p.gapCount > 0 ? ` (ขาด ${p.gapCount.toLocaleString('th-TH')} ราย)` : '';
+    return `• [${pr}] ${p.unitName} — ${p.title}\n  ตัวชี้วัด: ${p.kpiTitle} (${p.currentRate}% / เป้า ${p.targetPass}%)${gapPart}\n  กำหนด: ${formatThaiDate(p.dueDate)} (${countdown}) · สถานะ: ${st}`;
+  });
+  return [
+    `🛠️ ติดตามแผนแก้ไขตัวชี้วัดตกเกณฑ์ — ${districtName}`,
+    `สรุปรายการเร่งรัด ${plans.length} งาน:`,
+    ...lines,
+  ].join('\n');
+}
+
+
