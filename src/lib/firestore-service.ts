@@ -186,6 +186,8 @@ export async function loadAllWorkspaceData(
             ? (data.amphurSummaries as AmphurBenchmarkSummary[])
             : undefined,
           note: data.note,
+          archived: Boolean(data.archived),
+          archivedAt: typeof data.archivedAt === 'string' && data.archivedAt ? data.archivedAt : undefined,
           createdAtMs: toTimestampMs(data.createdAt),
         } as NcdSnapshotRecord;
       })
@@ -711,6 +713,31 @@ export async function updateSnapshotMetrics(
     await updateDoc(doc(db, 'snapshots', snapshotId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setSnapshotArchived(
+  snapshotId: string,
+  archived: boolean
+): Promise<void> {
+  const path = `snapshots/${snapshotId}`;
+  try {
+    await updateDoc(doc(db, 'snapshots', snapshotId), {
+      archived,
+      archivedAt: archived ? new Date().toISOString().slice(0, 64) : '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSnapshotPermanently(snapshotId: string): Promise<void> {
+  const path = `snapshots/${snapshotId}`;
+  try {
+    await deleteDoc(doc(db, 'snapshots', snapshotId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

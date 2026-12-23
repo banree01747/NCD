@@ -93,7 +93,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'snapshotDate', 'fiscalYear', 'periodLabel',
           'source', 'sourceLabel', 'districtMetrics', 'unitSummaries',
-          'provinceMetrics', 'amphurSummaries', 'note', 'createdAt', 'updatedAt'
+          'provinceMetrics', 'amphurSummaries', 'note', 'archived', 'archivedAt', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.snapshotDate is string && data.snapshotDate.size() >= 8 && data.snapshotDate.size() <= 20 && data.snapshotDate.matches('^[0-9\\-]+$')
@@ -107,6 +107,8 @@ service cloud.firestore {
         && (!('provinceMetrics' in data) || (data.provinceMetrics is map && data.provinceMetrics.size() <= 40))
         && (!('amphurSummaries' in data) || (data.amphurSummaries is list && data.amphurSummaries.size() <= 30 && (data.amphurSummaries.size() == 0 || data.amphurSummaries[0] is map)))
         && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('archived' in data) || data.archived is bool)
+        && (!('archivedAt' in data) || (data.archivedAt is string && data.archivedAt.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -374,7 +376,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'periodLabel', 'sourceLabel', 'districtMetrics', 'unitSummaries', 'provinceMetrics', 'amphurSummaries', 'note', 'updatedAt'
+          'periodLabel', 'sourceLabel', 'districtMetrics', 'unitSummaries', 'provinceMetrics', 'amphurSummaries', 'note', 'archived', 'archivedAt', 'updatedAt'
         ]);
       allow delete: if isValidId(snapshotId) && isAdmin();
     }

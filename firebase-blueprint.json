@@ -68,6 +68,8 @@
         "provinceMetrics": { "type": "object" },
         "amphurSummaries": { "type": "array" },
         "note": { "type": "string", "maxLength": 500 },
+        "archived": { "type": "boolean" },
+        "archivedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

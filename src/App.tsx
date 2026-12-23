@@ -13,10 +13,12 @@ import {
   Database,
   Eye,
   FileDown,
+  Home,
   Layers,
   LineChart,
   Loader2,
   LogOut,
+  MapPin,
   Menu,
   NotebookPen,
   Presentation,
@@ -31,6 +33,7 @@ import { ActionPlanView } from './components/ActionPlanView';
 import { CalendarScheduleView } from './components/CalendarScheduleView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MeetingMinutesView } from './components/MeetingMinutesView';
+import { MyUnitDashboardView } from './components/MyUnitDashboardView';
 import { OverviewView } from './components/OverviewView';
 import { PresentationModeOverlay } from './components/PresentationModeOverlay';
 import { ProvincialBenchmarkView } from './components/ProvincialBenchmarkView';
@@ -38,6 +41,7 @@ import { QuarterlyComparisonView } from './components/QuarterlyComparisonView';
 import { ReportPrintView } from './components/ReportPrintView';
 import { ServicePlanView } from './components/ServicePlanView';
 import { SyncImportView } from './components/SyncImportView';
+import { TambonOutreachView } from './components/TambonOutreachView';
 import { TargetsTelegramView } from './components/TargetsTelegramView';
 import { TeamAndSubmissionsView } from './components/TeamAndSubmissionsView';
 import { TrendsView } from './components/TrendsView';
@@ -72,6 +76,8 @@ import {
 
 type NavTab =
   | 'overview'
+  | 'my_unit'
+  | 'tambon'
   | 'compare'
   | 'scorecard'
   | 'service_plan'
@@ -98,6 +104,8 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'ติดตามผลงาน',
     items: [
       { id: 'overview', label: 'ภาพรวมอำเภอ', icon: BarChart3 },
+      { id: 'my_unit', label: 'แดชบอร์ด รพ.สต. ฉัน', icon: Home },
+      { id: 'tambon', label: 'สรุปรายตำบล & เชิงรุก', icon: MapPin },
       { id: 'compare', label: 'เปรียบเทียบ 7 หน่วยบริการ', icon: ArrowLeftRight },
       { id: 'scorecard', label: 'บัตรคะแนนรายหน่วย', icon: Building2 },
       { id: 'service_plan', label: 'Service Plan 4 สาขา', icon: Layers },
@@ -134,6 +142,8 @@ const NAV_GROUPS: NavGroup[] = [
 
 const NAV_LABELS: Record<NavTab, string> = {
   overview: 'ภาพรวมอำเภอ',
+  my_unit: 'แดชบอร์ดส่วนตัว รพ.สต.',
+  tambon: 'สรุปรายตำบล & เป้าหมายเชิงรุก',
   compare: 'เปรียบเทียบ 7 หน่วยบริการ',
   scorecard: 'บัตรคะแนนเจาะลึกรายหน่วยบริการ 360°',
   service_plan: 'ข้อมูลตอบสนอง Service Plan 4 สาขา',
@@ -312,6 +322,16 @@ function DashboardShell() {
     }
   };
 
+  const activeSnapshots = useMemo(
+    () => snapshots.filter((s) => !s.archived),
+    [snapshots]
+  );
+
+  const archivedSnapshots = useMemo(
+    () => snapshots.filter((s) => s.archived),
+    [snapshots]
+  );
+
   const availableFiscalYears = useMemo(() => {
     const now = new Date();
     const currentThaiFy = now.getFullYear() + 543 + (now.getMonth() >= 9 ? 1 : 0);
@@ -323,19 +343,19 @@ function DashboardShell() {
       '2567',
       '2566',
     ]);
-    for (const s of snapshots) if (s.fiscalYear) years.add(s.fiscalYear);
+    for (const s of activeSnapshots) if (s.fiscalYear) years.add(s.fiscalYear);
     for (const p of actionPlans) if (p.fiscalYear) years.add(p.fiscalYear);
     for (const m of meetingMinutes) if (m.fiscalYear) years.add(m.fiscalYear);
     if (settings?.fiscalYear) years.add(settings.fiscalYear);
     return Array.from(years).sort((a, b) => b.localeCompare(a));
-  }, [snapshots, actionPlans, meetingMinutes, settings?.fiscalYear]);
+  }, [activeSnapshots, actionPlans, meetingMinutes, settings?.fiscalYear]);
 
   const filteredSnapshots = useMemo(
     () =>
       selectedFiscalYear === 'all'
-        ? snapshots
-        : snapshots.filter((s) => s.fiscalYear === selectedFiscalYear),
-    [snapshots, selectedFiscalYear]
+        ? activeSnapshots
+        : activeSnapshots.filter((s) => s.fiscalYear === selectedFiscalYear),
+    [activeSnapshots, selectedFiscalYear]
   );
 
   const filteredActionPlans = useMemo(
@@ -393,6 +413,100 @@ function DashboardShell() {
   const prevSnapshot = filteredSnapshots[1] || null;
   const latestReport = filteredReports[0] || null;
   const latestMeetingMinute = filteredMeetingMinutes[0] || null;
+
+  const latestSyncStatus = useMemo(() => {
+    const latestLog = syncLogs[0] || null;
+    const latestSnap = activeSnapshots[0] || null;
+
+    const formatThaiTime = (ms?: number) => {
+      if (!ms) return '';
+      const d = new Date(ms);
+      const now = new Date();
+      const isToday =
+        d.getFullYear() === now.getFullYear() &&
+        d.getMonth() === now.getMonth() &&
+        d.getDate() === now.getDate();
+      if (isToday) {
+        return d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+      }
+      return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
+    };
+
+    const formatThaiFull = (ms?: number) => {
+      if (!ms) return '';
+      return new Date(ms).toLocaleString('th-TH', {
+        day: 'numeric',
+        month: 'short',
+        year: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    };
+
+    const sourceLabelMap: Record<SyncLogRecord['source'], string> = {
+      hdc_api: 'HDC API',
+      auto_daily: 'ซิงค์อัตโนมัติรายวัน',
+      csv_import: 'นำเข้า CSV',
+      json_import: 'นำเข้า JSON',
+      baseline_seed: 'ชุดข้อมูลฐาน',
+    };
+
+    if (latestLog) {
+      const timeShort = formatThaiTime(latestLog.createdAtMs);
+      const timeFull = formatThaiFull(latestLog.createdAtMs);
+      const srcName = sourceLabelMap[latestLog.source] || latestLog.source;
+      if (latestLog.status === 'success') {
+        return {
+          tone: 'success' as const,
+          shortText: timeShort ? `สำเร็จ · ${timeShort}` : 'สำเร็จ',
+          dotClass: 'bg-[#16A34A]',
+          btnClass: 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50',
+          textClass: 'text-[#15803D]',
+          title: `เชื่อมต่อข้อมูลล่าสุด: สำเร็จ (${srcName})${timeFull ? ` เมื่อ ${timeFull}` : ''}\nตรวจ ${latestLog.tablesChecked} ตาราง · อัปเดต ${latestLog.recordsUpdated} รายการ\n${latestLog.message || ''}`.trim(),
+        };
+      }
+      if (latestLog.status === 'partial') {
+        return {
+          tone: 'partial' as const,
+          shortText: timeShort ? `บางส่วน · ${timeShort}` : 'บางส่วน',
+          dotClass: 'bg-[#D97706]',
+          btnClass: 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7]',
+          textClass: 'text-[#B45309]',
+          title: `เชื่อมต่อข้อมูลล่าสุด: สำเร็จบางส่วน (${srcName})${timeFull ? ` เมื่อ ${timeFull}` : ''}\nตรวจ ${latestLog.tablesChecked} ตาราง · อัปเดต ${latestLog.recordsUpdated} รายการ\n${latestLog.message || ''}`.trim(),
+        };
+      }
+      return {
+        tone: 'failed' as const,
+        shortText: timeShort ? `ไม่สำเร็จ · ${timeShort}` : 'ไม่สำเร็จ',
+        dotClass: 'bg-[#DC2626]',
+        btnClass: 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]',
+        textClass: 'text-[#B91C1C]',
+        title: `เชื่อมต่อข้อมูลล่าสุด: ไม่สำเร็จ (${srcName})${timeFull ? ` เมื่อ ${timeFull}` : ''}\n${latestLog.message || 'กรุณาตรวจสอบการเชื่อมต่อ HDC'}`.trim(),
+      };
+    }
+
+    if (latestSnap) {
+      const snapTime = formatThaiTime(latestSnap.createdAtMs);
+      const label = snapTime || latestSnap.snapshotDate;
+      return {
+        tone: 'snapshot' as const,
+        shortText: label ? `ล่าสุด · ${label}` : 'มีข้อมูลแล้ว',
+        dotClass: 'bg-[#0F766E]',
+        btnClass: 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50',
+        textClass: 'text-[#0F766E]',
+        title: `ข้อมูลล่าสุด: ${latestSnap.sourceLabel} (วันที่ ${latestSnap.snapshotDate}) · คลิกเพื่อซิงค์ HDC`,
+      };
+    }
+
+    return {
+      tone: 'none' as const,
+      shortText: 'ยังไม่เชื่อมต่อ',
+      dotClass: 'bg-slate-400',
+      btnClass: 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50',
+      textClass: 'text-slate-500',
+      title: 'ยังไม่มีประวัติการซิงค์ข้อมูล HDC · คลิกเพื่อเริ่มเชื่อมต่อ',
+    };
+  }, [syncLogs, activeSnapshots]);
 
   const cleanupTimerRef = React.useRef<number | null>(null);
 
@@ -722,10 +836,19 @@ function DashboardShell() {
 
             {isAdminUser && (
               <button
+                type="button"
                 onClick={() => setActiveTab('sync')}
-                className="px-3 py-1.5 border border-slate-300 bg-white text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                title={latestSyncStatus.title}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 border text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${latestSyncStatus.btnClass}`}
               >
-                ซิงค์ HDC
+                <span
+                  aria-hidden="true"
+                  className={`w-2 h-2 rounded-full shrink-0 ${latestSyncStatus.dotClass}`}
+                />
+                <span>ซิงค์ HDC</span>
+                <span className={`hidden md:inline text-[11px] font-normal pl-1.5 ml-0.5 border-l border-current/20 tabular-nums ${latestSyncStatus.textClass}`}>
+                  {latestSyncStatus.shortText}
+                </span>
               </button>
             )}
             <button
@@ -762,6 +885,36 @@ function DashboardShell() {
                   onSeedBaseline={handleSeedBaseline}
                   seeding={seeding}
                   canEdit={isAdminUser}
+                />
+              )}
+              {activeTab === 'my_unit' && (
+                <MyUnitDashboardView
+                  isAdmin={isAdminUser}
+                  userProfile={userProfile}
+                  onAssignOwnUnit={handleAssignUnit}
+                  kpis={kpis}
+                  latestSnapshot={latestSnapshot}
+                  actionPlans={filteredActionPlans}
+                  meetingMinutes={filteredMeetingMinutes}
+                  metricSubmissions={metricSubmissions}
+                  onNavigateTab={(tab) => setActiveTab(tab)}
+                  onSelectScorecardUnit={(code) => {
+                    setScorecardHospcode(code);
+                    setActiveTab('scorecard');
+                  }}
+                  onRefresh={refreshWorkspace}
+                  onToast={showToast}
+                />
+              )}
+              {activeTab === 'tambon' && (
+                <TambonOutreachView
+                  kpis={kpis}
+                  latestSnapshot={latestSnapshot}
+                  onSelectUnitScorecard={(code) => {
+                    setScorecardHospcode(code);
+                    setActiveTab('scorecard');
+                  }}
+                  onNavigateActions={() => setActiveTab('actions')}
                 />
               )}
               {activeTab === 'compare' && (
@@ -802,7 +955,7 @@ function DashboardShell() {
               {activeTab === 'quarterly' && (
                 <QuarterlyComparisonView
                   kpis={kpis}
-                  allSnapshots={snapshots}
+                  allSnapshots={activeSnapshots}
                   defaultFiscalYear={selectedFiscalYear}
                 />
               )}
@@ -839,7 +992,7 @@ function DashboardShell() {
                   userProfile={userProfile}
                   onAssignOwnUnit={handleAssignUnit}
                   kpis={kpis}
-                  snapshots={snapshots}
+                  snapshots={activeSnapshots}
                   selectedFiscalYear={selectedFiscalYear}
                   metricSubmissions={metricSubmissions}
                   teamUsers={teamUsers}
@@ -877,6 +1030,8 @@ function DashboardShell() {
                   kpis={kpis}
                   latestSnapshot={latestSnapshot}
                   prevSnapshot={prevSnapshot}
+                  allSnapshots={activeSnapshots}
+                  actionPlans={actionPlans}
                   meetingMinutes={filteredMeetingMinutes}
                   settings={settings}
                   selectedFiscalYear={selectedFiscalYear}
@@ -890,7 +1045,8 @@ function DashboardShell() {
                 <SyncImportView
                   uid={user.uid}
                   kpis={coreKpis}
-                  snapshots={snapshots}
+                  snapshots={activeSnapshots}
+                  archivedSnapshots={archivedSnapshots}
                   latestSnapshot={latestSnapshot}
                   settings={settings}
                   syncLogs={syncLogs}

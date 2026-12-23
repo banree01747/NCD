@@ -4,6 +4,7 @@ import {
   ArrowRightCircle,
   CheckCircle2,
   Eye,
+  GitCompareArrows,
   Loader2,
   Pencil,
   Plus,
@@ -11,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { MeetingProgressView } from './MeetingProgressView';
 import {
   convertResolutionToActionPlan,
   createMeetingMinute,
@@ -23,6 +25,7 @@ import {
   DON_PHUT_UNITS,
   formatThaiDate,
   getLocalTodayIso,
+  type ActionPlanRecord,
   type AppSettingRecord,
   type KpiTargetRecord,
   type MeetingMinuteRecord,
@@ -37,6 +40,8 @@ interface Props {
   kpis: KpiTargetRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   prevSnapshot: NcdSnapshotRecord | null;
+  allSnapshots?: NcdSnapshotRecord[];
+  actionPlans?: ActionPlanRecord[];
   meetingMinutes: MeetingMinuteRecord[];
   settings: AppSettingRecord | null;
   selectedFiscalYear: string;
@@ -58,6 +63,8 @@ export const MeetingMinutesView: React.FC<Props> = ({
   kpis,
   latestSnapshot,
   prevSnapshot,
+  allSnapshots = [],
+  actionPlans = [],
   meetingMinutes,
   settings,
   selectedFiscalYear,
@@ -73,6 +80,7 @@ export const MeetingMinutesView: React.FC<Props> = ({
   );
 
   const [issuesExpanded, setIssuesExpanded] = useState(false);
+  const [compareMinute, setCompareMinute] = useState<MeetingMinuteRecord | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMinute, setEditingMinute] = useState<MeetingMinuteRecord | null>(null);
   const [saving, setSaving] = useState(false);
@@ -260,6 +268,23 @@ export const MeetingMinutesView: React.FC<Props> = ({
 
   const criticalCount = dataIssues.filter((i) => i.severity === 'critical').length;
 
+  const fallbackSnapshots =
+    allSnapshots.length > 0
+      ? allSnapshots
+      : [latestSnapshot, prevSnapshot].filter((x): x is NcdSnapshotRecord => Boolean(x));
+
+  if (compareMinute) {
+    return (
+      <MeetingProgressView
+        minute={compareMinute}
+        allSnapshots={fallbackSnapshots}
+        kpis={kpis}
+        actionPlans={actionPlans}
+        onBack={() => setCompareMinute(null)}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -274,6 +299,16 @@ export const MeetingMinutesView: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {meetingMinutes.length > 0 && fallbackSnapshots.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCompareMinute(meetingMinutes[0])}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-300 bg-white text-slate-800 text-xs font-medium rounded-lg hover:bg-slate-50 whitespace-nowrap"
+            >
+              <GitCompareArrows className="w-4 h-4 text-[#0F766E]" />
+              เทียบก่อน–หลังประชุมล่าสุด
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenPresentation}
@@ -384,26 +419,38 @@ export const MeetingMinutesView: React.FC<Props> = ({
                     {m.location || ''}
                   </div>
                 </div>
-                {canEdit && (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {fallbackSnapshots.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => openEditModal(m)}
-                      className="p-1.5 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
-                      title="แก้ไข"
+                      onClick={() => setCompareMinute(m)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#0F766E]/40 bg-[#F0FDFA] rounded-lg text-[#0F766E] text-xs font-medium hover:bg-[#CCFBF1] whitespace-nowrap"
                     >
-                      <Pencil className="w-3.5 h-3.5" />
+                      <GitCompareArrows className="w-3.5 h-3.5" />
+                      เทียบผลก่อน–หลัง
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(m)}
-                      className="p-1.5 border border-slate-200 rounded-lg text-slate-600 hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
-                      title="ลบ"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                  )}
+                  {canEdit && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(m)}
+                        className="p-1.5 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+                        title="แก้ไข"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(m)}
+                        className="p-1.5 border border-slate-200 rounded-lg text-slate-600 hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                        title="ลบ"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               {m.summary && (

@@ -155,6 +155,8 @@ export interface NcdSnapshotRecord {
   provinceMetrics?: Record<string, MetricValue>;
   amphurSummaries?: AmphurBenchmarkSummary[];
   note?: string;
+  archived?: boolean;
+  archivedAt?: string;
   createdAtMs?: number;
 }
 

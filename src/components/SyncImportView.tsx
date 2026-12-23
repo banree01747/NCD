@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Papa from 'papaparse';
-import { Activity, CalendarRange, CheckCircle2, Download, Loader2, RefreshCw, Save, Upload } from 'lucide-react';
+import { Activity, CalendarRange, CheckCircle2, Download, Loader2, RefreshCw, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import { getAuthHeader } from '../lib/firebase';
 import {
   CORE_LIVE_HDC_TABLES,
@@ -13,7 +13,9 @@ import {
 import {
   appendSyncLog,
   createSnapshotRecord,
+  deleteSnapshotPermanently,
   saveAppSettings,
+  setSnapshotArchived,
   updateSnapshotMetrics,
 } from '../lib/firestore-service';
 import {
@@ -36,6 +38,7 @@ interface Props {
   uid: string;
   kpis: KpiTargetRecord[];
   snapshots: NcdSnapshotRecord[];
+  archivedSnapshots?: NcdSnapshotRecord[];
   latestSnapshot: NcdSnapshotRecord | null;
   settings: AppSettingRecord | null;
   syncLogs: SyncLogRecord[];
@@ -83,6 +86,7 @@ export const SyncImportView: React.FC<Props> = ({
   uid,
   kpis,
   snapshots,
+  archivedSnapshots = [],
   latestSnapshot,
   settings,
   syncLogs,
@@ -91,6 +95,10 @@ export const SyncImportView: React.FC<Props> = ({
   seeding,
   onToast,
 }) => {
+  const [snapBusyId, setSnapBusyId] = useState<string | null>(null);
+  const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
+  const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
   const [hdcBaseUrl, setHdcBaseUrl] = useState(settings?.hdcBaseUrl || 'https://opendata.moph.go.th');
   const [changwatCode, setChangwatCode] = useState(settings?.changwatCode || '19');
   const [amphurCode, setAmphurCode] = useState(settings?.amphurCode || '1907');
@@ -1476,6 +1484,217 @@ export const SyncImportView: React.FC<Props> = ({
           >
             {seeding ? 'กำลังสร้างชุดข้อมูลฐาน...' : 'สร้าง/รีเซ็ตข้อมูลฐานตัวอย่าง 4 สัปดาห์'}
           </button>
+        </div>
+      </div>
+
+      {/* Snapshot History & Recovery Manager */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              จัดการรอบข้อมูลสแนปช็อต (ลบ / กู้คืน)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              หากซิงค์รอบใดผิดพลาดสามารถย้ายเข้าถังขยะเพื่อให้กราฟและตัวชี้วัดกลับมาใช้รอบที่ถูกต้อง และกู้คืนได้ทุกเมื่อ
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowTrash(false)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                !showTrash
+                  ? 'bg-[#F0FDFA] border-[#0F766E] text-[#0F766E]'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              ใช้งานอยู่ ({snapshots.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTrash(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                showTrash
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              ถังขยะ ({archivedSnapshots.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-medium">
+                <th className="py-3 px-4">วันที่ข้อมูล</th>
+                <th className="py-3 px-3">ปีงบฯ</th>
+                <th className="py-3 px-3">ชื่อรอบข้อมูล / แหล่งที่มา</th>
+                <th className="py-3 px-3 text-right">ตัวชี้วัด</th>
+                <th className="py-3 px-3 text-right">หน่วยบริการ</th>
+                <th className="py-3 px-4 text-right">จัดการ</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(showTrash ? archivedSnapshots : snapshots).length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-slate-500">
+                    {showTrash ? 'ถังขยะสแนปช็อตว่างอยู่' : 'ยังไม่มีรอบข้อมูลสแนปช็อต'}
+                  </td>
+                </tr>
+              ) : (
+                (showTrash ? archivedSnapshots : snapshots).map((snap) => {
+                  const isCurrentLatest = !showTrash && latestSnapshot?.id === snap.id;
+                  const metricCount = Object.keys(snap.districtMetrics || {}).length;
+                  const busy = snapBusyId === snap.id;
+                  const confirmingArchive = confirmArchiveId === snap.id;
+                  const confirmingPurge = confirmPurgeId === snap.id;
+                  return (
+                    <tr key={snap.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                        {snap.snapshotDate}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                        {snap.fiscalYear}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-slate-900">{snap.periodLabel}</span>
+                          {isCurrentLatest && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-[10px] font-semibold">
+                              รอบล่าสุด
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate max-w-md">
+                          {snap.sourceLabel}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                        {metricCount}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                        {snap.unitSummaries.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {!showTrash ? (
+                          confirmingArchive ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  void (async () => {
+                                    setSnapBusyId(snap.id);
+                                    try {
+                                      await setSnapshotArchived(snap.id, true);
+                                      setConfirmArchiveId(null);
+                                      await onRefresh();
+                                      onToast('success', `ย้ายรอบ "${snap.periodLabel}" เข้าถังขยะแล้ว (กู้คืนได้)`);
+                                    } catch (err) {
+                                      onToast('error', err instanceof Error ? err.message : 'ย้ายเข้าถังขยะไม่สำเร็จ');
+                                    } finally {
+                                      setSnapBusyId(null);
+                                    }
+                                  })();
+                                }}
+                                className="px-2.5 py-1 rounded bg-[#DC2626] text-white font-medium hover:bg-[#B91C1C] disabled:opacity-50"
+                              >
+                                {busy ? 'กำลังลบ...' : 'ยืนยันลบ'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmArchiveId(null)}
+                                className="px-2 py-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-50"
+                              >
+                                ยกเลิก
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmArchiveId(snap.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-slate-600 hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              ย้ายเข้าถังขยะ
+                            </button>
+                          )
+                        ) : confirmingPurge ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                void (async () => {
+                                  setSnapBusyId(snap.id);
+                                  try {
+                                    await deleteSnapshotPermanently(snap.id);
+                                    setConfirmPurgeId(null);
+                                    await onRefresh();
+                                    onToast('success', `ลบรอบ "${snap.periodLabel}" ถาวรเรียบร้อยแล้ว`);
+                                  } catch (err) {
+                                    onToast('error', err instanceof Error ? err.message : 'ลบถาวรไม่สำเร็จ');
+                                  } finally {
+                                    setSnapBusyId(null);
+                                  }
+                                })();
+                              }}
+                              className="px-2.5 py-1 rounded bg-[#DC2626] text-white font-medium hover:bg-[#B91C1C] disabled:opacity-50"
+                            >
+                              {busy ? 'กำลังลบ...' : 'ยืนยันลบถาวร'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmPurgeId(null)}
+                              className="px-2 py-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-50"
+                            >
+                              ยกเลิก
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                void (async () => {
+                                  setSnapBusyId(snap.id);
+                                  try {
+                                    await setSnapshotArchived(snap.id, false);
+                                    await onRefresh();
+                                    onToast('success', `กู้คืนรอบ "${snap.periodLabel}" กลับมาใช้งานแล้ว`);
+                                  } catch (err) {
+                                    onToast('error', err instanceof Error ? err.message : 'กู้คืนไม่สำเร็จ');
+                                  } finally {
+                                    setSnapBusyId(null);
+                                  }
+                                })();
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#0F766E] bg-[#F0FDFA] text-[#0F766E] font-medium hover:bg-[#CCFBF1] disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              กู้คืน
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmPurgeId(snap.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-slate-500 hover:text-[#B91C1C] hover:border-[#FECACA] hover:bg-[#FEF2F2]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              ลบถาวร
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
