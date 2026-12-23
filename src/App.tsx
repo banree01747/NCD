@@ -25,6 +25,7 @@ import {
   Printer,
   SlidersHorizontal,
   Sparkles,
+  Target,
   UserCheck,
   X,
   AlertCircle,
@@ -32,6 +33,7 @@ import {
 import { ActionPlanView } from './components/ActionPlanView';
 import { CalendarScheduleView } from './components/CalendarScheduleView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ForecastSimulatorView } from './components/ForecastSimulatorView';
 import { MeetingMinutesView } from './components/MeetingMinutesView';
 import { MyUnitDashboardView } from './components/MyUnitDashboardView';
 import { OverviewView } from './components/OverviewView';
@@ -82,6 +84,7 @@ type NavTab =
   | 'scorecard'
   | 'service_plan'
   | 'quarterly'
+  | 'forecast'
   | 'benchmark'
   | 'trends'
   | 'actions'
@@ -110,6 +113,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'scorecard', label: 'บัตรคะแนนรายหน่วย', icon: Building2 },
       { id: 'service_plan', label: 'Service Plan 4 สาขา', icon: Layers },
       { id: 'quarterly', label: 'ไตรมาส Q1–Q4 & ปีงบฯ', icon: CalendarRange },
+      { id: 'forecast', label: 'พยากรณ์ & แผนเร่งรัด', icon: Target },
       { id: 'benchmark', label: 'เทียบจังหวัดสระบุรี', icon: Award },
       { id: 'trends', label: 'แนวโน้ม & หน่วยบริการ', icon: LineChart },
     ],
@@ -148,6 +152,7 @@ const NAV_LABELS: Record<NavTab, string> = {
   scorecard: 'บัตรคะแนนเจาะลึกรายหน่วยบริการ 360°',
   service_plan: 'ข้อมูลตอบสนอง Service Plan 4 สาขา',
   quarterly: 'เปรียบเทียบรายไตรมาส Q1–Q4 & ข้ามปีงบประมาณ',
+  forecast: 'พยากรณ์สิ้นปีงบฯ & จำลองแผนเร่งรัด',
   benchmark: 'เทียบผลงานอำเภอดอนพุดกับจังหวัดสระบุรี (13 อำเภอ)',
   trends: 'แนวโน้ม & หน่วยบริการ',
   actions: 'แผนแก้ไขตัวชี้วัดตกเกณฑ์รายหน่วยบริการ',
@@ -188,6 +193,7 @@ function DashboardShell() {
   const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const didAutoRouteUidRef = React.useRef<string | null>(null);
 
   const isAdminUser = useMemo(() => isAdminAccount(user), [user]);
   const assignedUnitName = useMemo(() => {
@@ -258,8 +264,13 @@ function DashboardShell() {
 
   useEffect(() => {
     if (authReady && user) {
+      if (didAutoRouteUidRef.current !== user.uid) {
+        didAutoRouteUidRef.current = user.uid;
+        setActiveTab(isAdminAccount(user) ? 'overview' : 'my_unit');
+      }
       void refreshWorkspace();
     } else if (authReady && !user) {
+      didAutoRouteUidRef.current = null;
       setKpis([]);
       setSnapshots([]);
       setReports([]);
@@ -304,6 +315,7 @@ function DashboardShell() {
   };
 
   const handleSignOut = async () => {
+    didAutoRouteUidRef.current = null;
     await signOut(auth);
     setActiveTab('overview');
   };
@@ -957,6 +969,17 @@ function DashboardShell() {
                   kpis={kpis}
                   allSnapshots={activeSnapshots}
                   defaultFiscalYear={selectedFiscalYear}
+                />
+              )}
+              {activeTab === 'forecast' && (
+                <ForecastSimulatorView
+                  kpis={kpis}
+                  allSnapshots={activeSnapshots}
+                  defaultFiscalYear={selectedFiscalYear}
+                  onSelectUnitScorecard={(code) => {
+                    setScorecardHospcode(code);
+                    setActiveTab('scorecard');
+                  }}
                 />
               )}
               {activeTab === 'benchmark' && (
